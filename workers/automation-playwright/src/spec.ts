@@ -6,7 +6,7 @@ const SHA256_REGEX = /^[0-9a-f]{64}$/i;
 const CONTAINER_SECRETS_PREFIX = '/work/secrets/';
 const CONTAINER_OUT_PREFIX = '/work/out/';
 
-export const SUPPORTED_CONTRACT_VERSIONS: readonly ('1.0' | '1.1')[] = ['1.0', '1.1'];
+export const SUPPORTED_CONTRACT_VERSIONS: readonly ('1.0' | '1.1' | '1.2')[] = ['1.0', '1.1', '1.2'];
 
 const V10_ROOT_KEYS = new Set([
   'schema_version',
@@ -30,6 +30,47 @@ const V11_ROOT_KEYS = new Set([
   'autonomous_envelope',
   'discovery_mode',
 ]);
+
+const V12_ROOT_KEYS = new Set([
+  'schema_version',
+  'execution_id',
+  'plan_hash',
+  'worker_type',
+  'attempt_number',
+  'worker_id',
+  'module',
+  'heartbeat_interval_seconds',
+  'runtime',
+  'target',
+  'scope',
+  'autonomous_envelope',
+  'discovery_mode',
+  'discovery_context',
+  'discovery_budget',
+  'timeout_seconds',
+  'parameters',
+]);
+
+const DISCOVERY_CONTEXT_KEYS = new Set([
+  'project_id',
+  'target_id',
+  'exploration_id',
+  'inventory_generation',
+  'auth_context',
+]);
+
+const DISCOVERY_BUDGET_KEYS = new Set([
+  'max_pages',
+  'max_elements_per_page',
+  'max_total_elements',
+  'max_ui_expansions_per_page',
+  'max_dom_snapshot_bytes',
+  'max_ax_tree_bytes',
+  'page_nav_timeout_seconds',
+  'exploration_timeout_seconds',
+]);
+
+const READ_ONLY_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const V10_RUNTIME_KEYS = new Set([
   'proxy_url',
@@ -168,12 +209,54 @@ function validateAutonomousEnvelope(raw: unknown, scopeObj: Record<string, unkno
   }
 }
 
+function validateDiscoveryContext(raw: unknown): void {
+  if (!isPlainObject(raw)) {
+    throw new SpecValidationError('JobSpec(1.2).discovery_context is required and must be an object');
+  }
+  rejectUnknownKeys(raw, DISCOVERY_CONTEXT_KEYS, 'JobSpec(1.2).discovery_context');
+  for (const k of ['project_id', 'target_id', 'exploration_id'] as const) {
+    if (typeof raw[k] !== 'string' || !UUID_REGEX.test(raw[k] as string)) {
+      throw new SpecValidationError(`JobSpec(1.2).discovery_context.${k} must be a valid UUID`);
+    }
+  }
+  if (!Number.isInteger(raw.inventory_generation) || (raw.inventory_generation as number) < 1) {
+    throw new SpecValidationError('JobSpec(1.2).discovery_context.inventory_generation must be integer >= 1');
+  }
+  if (typeof raw.auth_context !== 'string' || !raw.auth_context.trim() || raw.auth_context.length > 64) {
+    throw new SpecValidationError('JobSpec(1.2).discovery_context.auth_context must be non-empty string (<= 64 chars)');
+  }
+}
+
+function validateDiscoveryBudget(raw: unknown): void {
+  if (!isPlainObject(raw)) {
+    throw new SpecValidationError('JobSpec(1.2).discovery_budget must be an object');
+  }
+  rejectUnknownKeys(raw, DISCOVERY_BUDGET_KEYS, 'JobSpec(1.2).discovery_budget');
+  const bounds: Record<string, [number, number]> = {
+    max_pages: [1, 200],
+    max_elements_per_page: [1, 1000],
+    max_total_elements: [1, 5000],
+    max_ui_expansions_per_page: [0, 50],
+    max_dom_snapshot_bytes: [1024, 5242880],
+    max_ax_tree_bytes: [1024, 2097152],
+    page_nav_timeout_seconds: [1, 30],
+    exploration_timeout_seconds: [1, 1800],
+  };
+  for (const [key, [min, max]] of Object.entries(bounds)) {
+    if (raw[key] === undefined) continue;
+    const v = raw[key];
+    if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) {
+      throw new SpecValidationError(`JobSpec(1.2).discovery_budget.${key} must be integer between ${min} and ${max}`);
+    }
+  }
+}
+
 export function validateJobSpec(raw: unknown): { spec: JobSpec; mode: ResolvedExecutionMode } {
   if (!isPlainObject(raw)) {
     throw new SpecValidationError('JobSpec root must be a JSON object');
   }
 
-  let version: '1.0' | '1.1';
+  let version: '1.0' | '1.1' | '1.2';
   switch (raw.schema_version) {
     case '1.0':
       version = '1.0';
@@ -182,6 +265,10 @@ export function validateJobSpec(raw: unknown): { spec: JobSpec; mode: ResolvedEx
     case '1.1':
       version = '1.1';
       rejectUnknownKeys(raw, V11_ROOT_KEYS, 'JobSpec(1.1)');
+      break;
+    case '1.2':
+      version = '1.2';
+      rejectUnknownKeys(raw, V12_ROOT_KEYS, 'JobSpec(1.2)');
       break;
     default:
       throw new SpecValidationError(
@@ -257,7 +344,7 @@ export function validateJobSpec(raw: unknown): { spec: JobSpec; mode: ResolvedEx
         }
       }
     }
-    if (version === '1.1') {
+    if (version === '1.1' || version === '1.2') {
       if (raw.runtime.control_dir !== undefined && raw.runtime.control_dir !== '/work/control') {
         throw new SpecValidationError('JobSpec.runtime.control_dir must equal /work/control');
       }
@@ -277,6 +364,38 @@ export function validateJobSpec(raw: unknown): { spec: JobSpec; mode: ResolvedEx
     }
     if (raw.autonomous_envelope !== undefined) {
       validateAutonomousEnvelope(raw.autonomous_envelope, raw.scope);
+    }
+  }
+
+  if (version === '1.2') {
+    if (raw.discovery_mode !== 'comprehensive_dom_ax') {
+      throw new SpecValidationError(`JobSpec(1.2).discovery_mode must be "comprehensive_dom_ax", got ${String(raw.discovery_mode)}`);
+    }
+    if (raw.module !== 'exploration' || raw.parameters.scan_mode !== 'exploration') {
+      throw new UnsupportedExecutionModeError('JobSpec(1.2) supports only module="exploration" with scan_mode="exploration"');
+    }
+    if (raw.scope.allow_active_scan === true) {
+      throw new SpecValidationError('JobSpec(1.2) forbids allow_active_scan=true');
+    }
+    if (!Array.isArray(raw.scope.allowed_methods) || raw.scope.allowed_methods.length === 0) {
+      throw new SpecValidationError('JobSpec(1.2).scope.allowed_methods must be non-empty');
+    }
+    for (const m of raw.scope.allowed_methods) {
+      const up = typeof m === 'string' ? m.trim().toUpperCase() : '';
+      if (!READ_ONLY_HTTP_METHODS.has(up)) {
+        throw new SpecValidationError(`JobSpec(1.2) forbids non-read-only HTTP method "${String(m)}"`);
+      }
+    }
+    validateDiscoveryContext(raw.discovery_context);
+    if (raw.discovery_budget !== undefined) {
+      validateDiscoveryBudget(raw.discovery_budget);
+    }
+    if (raw.autonomous_envelope !== undefined) {
+      validateAutonomousEnvelope(raw.autonomous_envelope, raw.scope);
+      const envObj = raw.autonomous_envelope as Record<string, unknown>;
+      if (envObj.mutation_policy !== 'read_only') {
+        throw new SpecValidationError('JobSpec(1.2).autonomous_envelope.mutation_policy must be "read_only"');
+      }
     }
   }
 

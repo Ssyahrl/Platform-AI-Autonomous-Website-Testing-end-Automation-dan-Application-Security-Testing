@@ -587,9 +587,12 @@ export async function runComprehensiveDiscoveryEngine(
   const readOnlyDenyPaths: string[] = Array.isArray(params.read_only_deny_paths)
     ? params.read_only_deny_paths.filter((x): x is string => typeof x === 'string')
     : [];
-  const authContext = typeof params.auth_context === 'string' && params.auth_context.trim()
-    ? params.auth_context.trim()
-    : 'anonymous';
+  const discoveryCtx = spec.discovery_context;
+  const authContext = discoveryCtx?.auth_context?.trim()
+    ? discoveryCtx.auth_context.trim()
+    : typeof params.auth_context === 'string' && params.auth_context.trim()
+      ? params.auth_context.trim()
+      : 'anonymous';
 
   const pages: DiscoveredPageRecord[] = [];
   const elements: InteractiveElementRecord[] = [];
@@ -974,6 +977,10 @@ export async function runComprehensiveDiscoveryEngine(
   const inventoryManifest = writeInventoryJSONLArtifact({
     outDir,
     executionId: spec.execution_id,
+    projectId: discoveryCtx?.project_id,
+    targetId: discoveryCtx?.target_id,
+    explorationId: discoveryCtx?.exploration_id,
+    inventoryGeneration: discoveryCtx?.inventory_generation,
     pages,
     elements,
     redactor,
@@ -998,10 +1005,14 @@ export async function runComprehensiveDiscoveryEngine(
     3500,
   );
 
+  const isV12 = spec.schema_version === '1.2';
+  const redactedWarnings = duplicateAnchorWarnings.slice(0, 500).map((w) => redactor.redact(w, 500));
+
   const payload: WorkerResultPayload = {
-    schema_version: '1.0',
+    schema_version: isV12 ? '1.2' : '1.0',
     execution_id: spec.execution_id,
     outcome,
+    ...(isV12 ? { blocked_reason: rootBlockedReason ? redactor.redact(rootBlockedReason, 1000) : null } : {}),
     duration_ms: budgetStats.duration_ms,
     metrics: {
       pages_visited: budgetStats.pages_visited,
@@ -1028,9 +1039,44 @@ export async function runComprehensiveDiscoveryEngine(
         observations: [],
       },
     ],
-    artifacts: [],
+    artifacts: isV12
+      ? [
+          {
+            evidence_type: 'exploration_log',
+            relative_path: inventoryManifest.relative_path,
+            mime_type: inventoryManifest.mime_type,
+          },
+        ]
+      : [],
     failure_classification: rootFailureClass,
     error_detail: rootErrorDetail ? redactor.redact(rootErrorDetail, 1000) : null,
+    ...(isV12 && discoveryCtx
+      ? {
+          discovery_metadata: {
+            project_id: discoveryCtx.project_id.toLowerCase(),
+            target_id: discoveryCtx.target_id.toLowerCase(),
+            exploration_id: discoveryCtx.exploration_id.toLowerCase(),
+            inventory_generation: discoveryCtx.inventory_generation,
+            discovery_mode: 'comprehensive_dom_ax' as const,
+            auth_context: authContext,
+            budget_stats: budgetStats,
+          },
+          inventory_artifact: {
+            schema_version: '1.2' as const,
+            evidence_type: 'exploration_log' as const,
+            relative_path: inventoryManifest.relative_path,
+            sha256_digest: inventoryManifest.sha256_digest,
+            size_bytes: inventoryManifest.size_bytes,
+            mime_type: inventoryManifest.mime_type,
+            pages_count: inventoryManifest.pages_count,
+            elements_count: inventoryManifest.elements_count,
+          },
+          is_partial: tracker.isPartial,
+          partial_reason_code: tracker.isPartial ? tracker.partialReasonCode : null,
+          partial_reason_detail: tracker.isPartial ? (tracker.partialReasonDetail ?? tracker.partialReasonCode) : null,
+          warnings: redactedWarnings,
+        }
+      : {}),
   };
 
   const state: ExploreEngineState = {

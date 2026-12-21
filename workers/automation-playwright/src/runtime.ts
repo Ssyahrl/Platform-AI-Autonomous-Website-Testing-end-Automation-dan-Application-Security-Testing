@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { BrowserSession } from './browser';
 import { launchIsolatedChromium } from './browser';
-import { runExplorationEngine, type ExploreEngineState } from './explorer';
+import { runComprehensiveDiscoveryEngine, runExplorationEngine, type ExploreEngineState } from './explorer';
 import { runFunctionalExecutor, type FunctionalExecutorState } from './functional-executor';
 import { runAutoRegistrationExecutor, type AutoRegExecutorState } from './registration-executor';
 import {
@@ -65,7 +65,7 @@ function buildErrorResult(
   redactedDetail: string,
 ): WorkerResultPayload {
   return {
-    schema_version: spec.schema_version === '1.1' ? '1.1' : '1.0',
+    schema_version: spec.schema_version === '1.2' ? '1.2' : spec.schema_version === '1.1' ? '1.1' : '1.0',
     execution_id: spec.execution_id,
     outcome: 'Error',
     duration_ms: Math.max(0, durationMs),
@@ -77,6 +77,36 @@ function buildErrorResult(
     failure_classification: classification,
     error_detail: redactedDetail,
   };
+}
+
+/**
+ * Explicit contract version dispatcher (no silent fallback between 1.0, 1.1, and 1.2).
+ */
+export function resolveContractDispatchTarget(
+  version: string,
+  module: string,
+  scanMode: string,
+): 'comprehensive_discovery_v12' | 'legacy_exploration' | 'legacy_auto_registration' | 'legacy_functional' {
+  switch (version) {
+    case '1.2':
+      if (module !== 'exploration' || scanMode !== 'exploration') {
+        throw new UnsupportedExecutionModeError(
+          `Contract 1.2 only supports exploration/exploration, got ${module}/${scanMode}`,
+        );
+      }
+      return 'comprehensive_discovery_v12';
+    case '1.0':
+    case '1.1':
+      if (module === 'exploration') {
+        return 'legacy_exploration';
+      }
+      if (scanMode === 'auto_registration') {
+        return 'legacy_auto_registration';
+      }
+      return 'legacy_functional';
+    default:
+      throw new SpecValidationError(`Unsupported worker contract version: "${version}"`);
+  }
 }
 
 export async function runPlaywrightRuntime(
@@ -152,7 +182,35 @@ export async function runPlaywrightRuntime(
       return { exitCode: 143, resultWritten, abortedBySignal: true };
     }
 
-    if (mode.module === 'exploration') {
+    const dispatchTarget = resolveContractDispatchTarget(spec.schema_version, mode.module, mode.scanMode);
+
+    if (dispatchTarget === 'comprehensive_discovery_v12') {
+      const { payload } = await runComprehensiveDiscoveryEngine({
+        session,
+        spec,
+        outDir,
+        heartbeat,
+        frameWriter,
+        redactor,
+        isAborted: () => aborted || Boolean(signalController?.isAborted()),
+        onStateReady: (st) => {
+          exploreState = st;
+        },
+      });
+
+      if (!resultWritten) {
+        heartbeat.emit('finalizing', 'Writing validated comprehensive discovery worker-result.v1.2 output');
+        writeWorkerResult(resultPath, payload);
+        resultWritten = true;
+      }
+
+      if (aborted || signalController?.isAborted()) {
+        return { exitCode: 143, resultWritten, abortedBySignal: true };
+      }
+      return { exitCode: 0, resultWritten: true, abortedBySignal: false };
+    }
+
+    if (dispatchTarget === 'legacy_exploration') {
       // Note: exploration jobs NEVER write /work/out/live/step.json.
       const { payload } = await runExplorationEngine({
         session,

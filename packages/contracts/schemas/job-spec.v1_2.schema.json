@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/job-spec.v1_2.schema.json",
+  "title": "SENTRIQ Worker Job Specification (v1.2 — Comprehensive Discovery)",
+  "description": "Read-only input contract mounted at /work/spec.json for E6-T02b comprehensive DOM + Accessibility Tree discovery while keeping v1.0 and v1.1 immutable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution_id",
+    "plan_hash",
+    "worker_type",
+    "module",
+    "target",
+    "scope",
+    "discovery_mode",
+    "discovery_context",
+    "timeout_seconds",
+    "parameters"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.2"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "plan_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Verified SHA-256 of RFC 8785 canonical execution plan bound to Approved record."
+    },
+    "worker_type": {
+      "type": "string",
+      "const": "playwright"
+    },
+    "attempt_number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "worker_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "module": {
+      "type": "string",
+      "const": "exploration"
+    },
+    "heartbeat_interval_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxy_url": { "type": "string", "minLength": 1 },
+        "proxy_token_file": {
+          "type": "string",
+          "pattern": "^/work/secrets/[a-zA-Z0-9._-]+$"
+        },
+        "heartbeat_path": {
+          "type": "string",
+          "pattern": "^/work/out/[a-zA-Z0-9._/-]+$"
+        },
+        "result_path": {
+          "type": "string",
+          "pattern": "^/work/out/[a-zA-Z0-9._/-]+$"
+        },
+        "output_dir": {
+          "type": "string",
+          "const": "/work/out"
+        },
+        "control_dir": {
+          "type": "string",
+          "const": "/work/control"
+        },
+        "ipc_dir": {
+          "type": "string",
+          "const": "/work/out/ipc"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "commit_sha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "is_private_lab": { "type": "boolean", "default": false },
+        "private_lab_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "ip", "port"],
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "ip": { "type": "string", "format": "ipv4" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            }
+          },
+          "default": []
+        },
+        "auth_secret_file": {
+          "type": "string",
+          "pattern": "^/work/secrets/[a-zA-Z0-9._-]+$"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_hosts", "include_paths", "exclude_paths", "allowed_methods"],
+      "properties": {
+        "allowed_hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "include_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_methods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["GET", "HEAD", "OPTIONS"]
+          }
+        },
+        "allow_active_scan": {
+          "type": "boolean",
+          "const": false
+        },
+        "max_requests_per_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "max_crawl_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      }
+    },
+    "autonomous_envelope": {
+      "$ref": "#/$defs/AutonomousEnvelope"
+    },
+    "discovery_mode": {
+      "type": "string",
+      "const": "comprehensive_dom_ax"
+    },
+    "discovery_context": {
+      "$ref": "#/$defs/DiscoveryContext"
+    },
+    "discovery_budget": {
+      "$ref": "#/$defs/DiscoveryBudget"
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 3600
+    },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "DiscoveryContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "target_id",
+        "exploration_id",
+        "inventory_generation",
+        "auth_context"
+      ],
+      "properties": {
+        "project_id": { "type": "string", "format": "uuid" },
+        "target_id": { "type": "string", "format": "uuid" },
+        "exploration_id": { "type": "string", "format": "uuid" },
+        "inventory_generation": { "type": "integer", "minimum": 1 },
+        "auth_context": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "DiscoveryBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_pages": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "max_elements_per_page": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "max_total_elements": { "type": "integer", "minimum": 1, "maximum": 5000 },
+        "max_ui_expansions_per_page": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "max_dom_snapshot_bytes": { "type": "integer", "minimum": 1024, "maximum": 5242880 },
+        "max_ax_tree_bytes": { "type": "integer", "minimum": 1024, "maximum": 2097152 },
+        "page_nav_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "exploration_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
+      }
+    },
+    "AutonomousEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "allowed_hosts",
+        "include_paths",
+        "exclude_paths",
+        "allowed_methods",
+        "mutation_policy",
+        "max_pages",
+        "max_reasoning_steps",
+        "max_replans",
+        "repeat_state_limit",
+        "authorized_account_ids"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["autonomous_discovery", "autonomous_testing", "autonomous_hybrid"]
+        },
+        "allowed_hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "include_paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_methods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["GET", "HEAD", "OPTIONS"]
+          }
+        },
+        "mutation_policy": {
+          "type": "string",
+          "const": "read_only"
+        },
+        "max_pages": { "type": "integer", "minimum": 1 },
+        "max_reasoning_steps": { "type": "integer", "minimum": 1 },
+        "max_replans": { "type": "integer", "minimum": 0 },
+        "repeat_state_limit": { "type": "integer", "minimum": 1 },
+        "authorized_account_ids": {
+          "type": "array",
+          "items": { "type": "string", "format": "uuid" }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.2",
+      "execution_id": "12121212-1212-4121-8121-121212121212",
+      "plan_hash": "a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "worker_type": "playwright",
+      "attempt_number": 1,
+      "worker_id": "pw-discovery-01",
+      "module": "exploration",
+      "heartbeat_interval_seconds": 10,
+      "runtime": {
+        "proxy_url": "http://sentriq-egress-proxy:3128",
+        "proxy_token_file": "/work/secrets/proxy.token",
+        "heartbeat_path": "/work/out/heartbeat.json",
+        "result_path": "/work/out/result.json",
+        "output_dir": "/work/out"
+      },
+      "target": {
+        "url": "http://dummy-shop.lab:3000/",
+        "is_private_lab": true,
+        "private_lab_endpoints": [
+          { "host": "dummy-shop.lab", "ip": "172.29.0.10", "port": 3000 }
+        ]
+      },
+      "scope": {
+        "allowed_hosts": ["dummy-shop.lab"],
+        "include_paths": ["/*"],
+        "exclude_paths": ["/admin/*"],
+        "allowed_methods": ["GET", "HEAD"],
+        "allow_active_scan": false,
+        "max_crawl_depth": 3
+      },
+      "discovery_mode": "comprehensive_dom_ax",
+      "discovery_context": {
+        "project_id": "22222222-2222-4222-8222-222222222222",
+        "target_id": "33333333-3333-4333-8333-333333333333",
+        "exploration_id": "44444444-4444-4444-8444-444444444444",
+        "inventory_generation": 1,
+        "auth_context": "public"
+      },
+      "discovery_budget": {
+        "max_pages": 50,
+        "max_elements_per_page": 500,
+        "max_total_elements": 2500,
+        "max_ui_expansions_per_page": 20
+      },
+      "timeout_seconds": 300,
+      "parameters": {
+        "scan_mode": "exploration"
+      }
+    }
+  ]
+}

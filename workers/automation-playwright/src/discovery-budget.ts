@@ -77,7 +77,7 @@ function clampInt(raw: unknown, fallback: number, min: number, max: number): num
 
 export function resolveDiscoveryBudget(spec: JobSpec): DiscoveryBudget {
   const params = (spec.parameters ?? {}) as Record<string, unknown>;
-  const raw = (params.discovery_budget ?? {}) as Record<string, unknown>;
+  const raw = ((spec.discovery_budget ?? params.discovery_budget) ?? {}) as Record<string, unknown>;
 
   const marginMs = Math.min(8000, Math.max(4000, Math.floor(spec.timeout_seconds * 100)));
   const maxSafeExplorationMs = Math.max(5000, spec.timeout_seconds * 1000 - marginMs);

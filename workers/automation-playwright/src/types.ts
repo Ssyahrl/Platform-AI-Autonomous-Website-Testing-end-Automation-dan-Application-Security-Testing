@@ -6,7 +6,57 @@ export interface ResolvedExecutionMode {
   scanMode: SupportedScanMode;
 }
 
-export type ContractVersion = '1.0' | '1.1';
+export type ContractVersion = '1.0' | '1.1' | '1.2';
+
+export interface DiscoveryContext {
+  project_id: string;
+  target_id: string;
+  exploration_id: string;
+  inventory_generation: number;
+  auth_context: string;
+}
+
+export interface DiscoveryBudgetSpec {
+  max_pages?: number;
+  max_elements_per_page?: number;
+  max_total_elements?: number;
+  max_ui_expansions_per_page?: number;
+  max_dom_snapshot_bytes?: number;
+  max_ax_tree_bytes?: number;
+  page_nav_timeout_seconds?: number;
+  exploration_timeout_seconds?: number;
+}
+
+export interface DiscoveryBudgetStatsPayload {
+  pages_visited: number;
+  pages_partial: number;
+  elements_discovered: number;
+  elements_out_of_scope: number;
+  ui_expansions_performed: number;
+  duration_ms: number;
+  limits_hit: string[];
+}
+
+export interface DiscoveryMetadata {
+  project_id: string;
+  target_id: string;
+  exploration_id: string;
+  inventory_generation: number;
+  discovery_mode: 'comprehensive_dom_ax';
+  auth_context: string;
+  budget_stats: DiscoveryBudgetStatsPayload;
+}
+
+export interface InventoryArtifactManifestPayload {
+  schema_version: '1.2';
+  evidence_type: 'exploration_log';
+  relative_path: string;
+  sha256_digest: string;
+  size_bytes: number;
+  mime_type: 'application/x-ndjson';
+  pages_count: number;
+  elements_count: number;
+}
 
 export type EnvelopeMode = 'autonomous_discovery' | 'autonomous_testing' | 'autonomous_hybrid';
 export type MutationPolicy = 'read_only' | 'form_test_bounded';
@@ -97,6 +147,8 @@ export interface JobSpec {
   scope: JobSpecScope;
   autonomous_envelope?: AutonomousEnvelope;
   discovery_mode?: DiscoveryMode;
+  discovery_context?: DiscoveryContext;
+  discovery_budget?: DiscoveryBudgetSpec;
   timeout_seconds: number;
   parameters: Record<string, unknown>;
   scenarios?: JobSpecScenario[];
@@ -339,4 +391,10 @@ export interface WorkerResultPayload {
   artifacts: WorkerArtifactSpec[];
   failure_classification?: FailureClassification | null;
   error_detail?: string | null;
+  discovery_metadata?: DiscoveryMetadata;
+  inventory_artifact?: InventoryArtifactManifestPayload;
+  is_partial?: boolean;
+  partial_reason_code?: string | null;
+  partial_reason_detail?: string | null;
+  warnings?: string[];
 }

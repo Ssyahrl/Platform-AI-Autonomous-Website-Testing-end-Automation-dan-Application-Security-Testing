@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/worker-result.v1_2.schema.json",
+  "title": "SENTRIQ Worker Execution Result (v1.2 — Comprehensive Discovery)",
+  "description": "Output contract v1.2 for E6-T02b comprehensive DOM + Accessibility Tree discovery carrying bounded summary metadata, SHA-256-verified JSONL inventory artifact manifest, partial state, and warnings while keeping v1.0 and v1.1 immutable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution_id",
+    "outcome",
+    "duration_ms",
+    "metrics",
+    "items",
+    "artifacts",
+    "discovery_metadata",
+    "inventory_artifact",
+    "is_partial",
+    "partial_reason_code",
+    "partial_reason_detail",
+    "warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.2"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["Passed", "Failed", "Skipped", "Error", "Blocked"]
+    },
+    "blocked_reason": {
+      "type": ["string", "null"],
+      "maxLength": 2000
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/ExplorationResultItem"
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_type", "relative_path", "mime_type"],
+        "properties": {
+          "evidence_type": {
+            "type": "string",
+            "enum": [
+              "screenshot",
+              "video",
+              "console_log",
+              "network_har",
+              "execution_log",
+              "playwright_trace",
+              "dom_snapshot",
+              "exploration_log",
+              "zap_report",
+              "nuclei_jsonl",
+              "static_scan_json",
+              "audit_ledger"
+            ]
+          },
+          "relative_path": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+          },
+          "mime_type": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "discovery_metadata": {
+      "$ref": "#/$defs/DiscoveryMetadata"
+    },
+    "inventory_artifact": {
+      "$ref": "#/$defs/InventoryArtifactManifest"
+    },
+    "is_partial": {
+      "type": "boolean"
+    },
+    "partial_reason_code": {
+      "type": ["string", "null"],
+      "enum": [
+        "TOTAL_PAGES_LIMIT",
+        "TOTAL_ELEMENTS_LIMIT",
+        "EXPLORATION_TIMEOUT",
+        "INVENTORY_SIZE_LIMIT",
+        "WORKER_INTERRUPTED",
+        "PAGE_LIMIT_REACHED",
+        null
+      ]
+    },
+    "partial_reason_detail": {
+      "type": ["string", "null"],
+      "maxLength": 2000
+    },
+    "warnings": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "string",
+        "maxLength": 500
+      }
+    },
+    "failure_classification": {
+      "type": ["string", "null"],
+      "enum": [
+        "infra_startup_failure",
+        "scope_violation",
+        "timeout",
+        "assertion_failure",
+        "target_unreachable",
+        "cancelled",
+        "worker_crash",
+        null
+      ]
+    },
+    "error_detail": {
+      "type": ["string", "null"],
+      "maxLength": 2000
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "is_partial": { "const": true } },
+        "required": ["is_partial"]
+      },
+      "then": {
+        "properties": {
+          "partial_reason_code": {
+            "type": "string",
+            "enum": [
+              "TOTAL_PAGES_LIMIT",
+              "TOTAL_ELEMENTS_LIMIT",
+              "EXPLORATION_TIMEOUT",
+              "INVENTORY_SIZE_LIMIT",
+              "WORKER_INTERRUPTED",
+              "PAGE_LIMIT_REACHED"
+            ]
+          },
+          "partial_reason_detail": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "partial_reason_code": { "type": "null" },
+          "partial_reason_detail": { "type": "null" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "BudgetStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pages_visited",
+        "pages_partial",
+        "elements_discovered",
+        "elements_out_of_scope",
+        "ui_expansions_performed",
+        "duration_ms",
+        "limits_hit"
+      ],
+      "properties": {
+        "pages_visited": { "type": "integer", "minimum": 0 },
+        "pages_partial": { "type": "integer", "minimum": 0 },
+        "elements_discovered": { "type": "integer", "minimum": 0 },
+        "elements_out_of_scope": { "type": "integer", "minimum": 0 },
+        "ui_expansions_performed": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "limits_hit": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
+      }
+    },
+    "DiscoveryMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "target_id",
+        "exploration_id",
+        "inventory_generation",
+        "discovery_mode",
+        "auth_context",
+        "budget_stats"
+      ],
+      "properties": {
+        "project_id": { "type": "string", "format": "uuid" },
+        "target_id": { "type": "string", "format": "uuid" },
+        "exploration_id": { "type": "string", "format": "uuid" },
+        "inventory_generation": { "type": "integer", "minimum": 1 },
+        "discovery_mode": { "type": "string", "const": "comprehensive_dom_ax" },
+        "auth_context": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "budget_stats": { "$ref": "#/$defs/BudgetStats" }
+      }
+    },
+    "InventoryArtifactManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "evidence_type",
+        "relative_path",
+        "sha256_digest",
+        "size_bytes",
+        "mime_type",
+        "pages_count",
+        "elements_count"
+      ],
+      "properties": {
+        "schema_version": { "type": "string", "const": "1.2" },
+        "evidence_type": { "type": "string", "const": "exploration_log" },
+        "relative_path": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "sha256_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 26214400
+        },
+        "mime_type": {
+          "type": "string",
+          "const": "application/x-ndjson"
+        },
+        "pages_count": { "type": "integer", "minimum": 0 },
+        "elements_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ExplorationResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "pages_visited", "forms_detected", "summary", "blocked_reason", "observations"],
+      "properties": {
+        "status": { "type": "string", "enum": ["COMPLETED", "BLOCKED", "FAILED"] },
+        "pages_visited": { "type": "integer", "minimum": 0 },
+        "forms_detected": { "type": "integer", "minimum": 0 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "blocked_reason": { "type": ["string", "null"], "maxLength": 2000 },
+        "observations": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": { "type": "object" }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.2",
+      "execution_id": "12121212-1212-4121-8121-121212121212",
+      "outcome": "Passed",
+      "blocked_reason": null,
+      "duration_ms": 2150,
+      "metrics": {
+        "pages_visited": 3,
+        "elements_discovered": 42,
+        "elements_out_of_scope": 2
+      },
+      "items": [
+        {
+          "status": "COMPLETED",
+          "pages_visited": 3,
+          "forms_detected": 1,
+          "summary": "Comprehensive discovery completed with 3 page(s) and 42 element(s).",
+          "blocked_reason": null,
+          "observations": []
+        }
+      ],
+      "artifacts": [
+        {
+          "evidence_type": "exploration_log",
+          "relative_path": "inventory/elements.v1_2.jsonl",
+          "mime_type": "application/x-ndjson"
+        }
+      ],
+      "discovery_metadata": {
+        "project_id": "22222222-2222-4222-8222-222222222222",
+        "target_id": "33333333-3333-4333-8333-333333333333",
+        "exploration_id": "44444444-4444-4444-8444-444444444444",
+        "inventory_generation": 1,
+        "discovery_mode": "comprehensive_dom_ax",
+        "auth_context": "public",
+        "budget_stats": {
+          "pages_visited": 3,
+          "pages_partial": 0,
+          "elements_discovered": 42,
+          "elements_out_of_scope": 2,
+          "ui_expansions_performed": 1,
+          "duration_ms": 2150,
+          "limits_hit": []
+        }
+      },
+      "inventory_artifact": {
+        "schema_version": "1.2",
+        "evidence_type": "exploration_log",
+        "relative_path": "inventory/elements.v1_2.jsonl",
+        "sha256_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "size_bytes": 4096,
+        "mime_type": "application/x-ndjson",
+        "pages_count": 3,
+        "elements_count": 42
+      },
+      "is_partial": false,
+      "partial_reason_code": null,
+      "partial_reason_detail": null,
+      "warnings": []
+    }
+  ]
+}
