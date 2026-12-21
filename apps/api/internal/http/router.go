@@ -258,6 +258,11 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 					}))
 					expRouter.Get("/explorations/{explorationId}", deps.ExplorationHandler.HandleGetDetail)
 					expRouter.Get("/explorations/{explorationId}/observations", deps.ExplorationHandler.HandleListObservations)
+					expRouter.Get("/explorations/{explorationId}/inventory", deps.ExplorationHandler.HandleGetInventoryOverview)
+					expRouter.Get("/explorations/{explorationId}/inventory/pages", deps.ExplorationHandler.HandleListInventoryPages)
+					expRouter.Get("/explorations/{explorationId}/inventory/elements", deps.ExplorationHandler.HandleListInventoryElements)
+					expRouter.Get("/explorations/{explorationId}/inventory/links", deps.ExplorationHandler.HandleListInventoryLinks)
+					expRouter.Get("/explorations/{explorationId}/inventory/receipt", deps.ExplorationHandler.HandleGetInventoryReceipt)
 				})
 			}
 

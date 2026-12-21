@@ -70,18 +70,21 @@ type ManagerConfig struct {
 	MaxExecutionBytes     int64
 	// LogRedactor optionally overrides default RedactExecutionText for container log scrubbing (e.g. failure injection in tests).
 	LogRedactor func(line string, maxBytes int) (string, error)
+	// InventoryIngestor optionally supplies a custom v1.2 inventory ingestor; when nil and DB/BlobStore are configured, NewManager builds one automatically.
+	InventoryIngestor *InventoryIngestor
 }
 
 // Manager orchestrates PostgreSQL job claiming, heavy/light concurrency semaphores,
 // per-execution isolated Docker bridges and Controlled Egress Proxy lifecycles, 0400 secret staging,
 // heartbeat monitoring, host-side /work/out result/evidence ingestion, cancellation, and crash recovery.
 type Manager struct {
-	svc    *Service
-	repo   *Repository
-	orch   *DispatchOrchestrator
-	rt     runtime.ExecIsolationRuntime
-	cfg    ManagerConfig
-	logger *slog.Logger
+	svc               *Service
+	repo              *Repository
+	orch              *DispatchOrchestrator
+	rt                runtime.ExecIsolationRuntime
+	cfg               ManagerConfig
+	logger            *slog.Logger
+	inventoryIngestor *InventoryIngestor
 
 	heavySem chan struct{}
 	lightSem chan struct{}
@@ -214,16 +217,26 @@ func NewManager(
 		return nil, fmt.Errorf("create execution manager work dir: %w", err)
 	}
 
+	invIngestor := cfg.InventoryIngestor
+	if invIngestor == nil && svc.db != nil && svc.blobStore != nil {
+		var ingErr error
+		invIngestor, ingErr = NewInventoryIngestor(svc.db, svc.blobStore, svc.audit)
+		if ingErr != nil {
+			return nil, fmt.Errorf("build default inventory ingestor: %w", ingErr)
+		}
+	}
+
 	m := &Manager{
-		svc:      svc,
-		repo:     repo,
-		orch:     orch,
-		rt:       rt,
-		cfg:      cfg,
-		logger:   logger,
-		heavySem: make(chan struct{}, cfg.HeavyConcurrency),
-		lightSem: make(chan struct{}, cfg.LightConcurrency),
-		active:   make(map[string]*activeExecHandle),
+		svc:               svc,
+		repo:              repo,
+		orch:              orch,
+		rt:                rt,
+		cfg:               cfg,
+		logger:            logger,
+		inventoryIngestor: invIngestor,
+		heavySem:          make(chan struct{}, cfg.HeavyConcurrency),
+		lightSem:          make(chan struct{}, cfg.LightConcurrency),
+		active:            make(map[string]*activeExecHandle),
 	}
 	svc.SetRuntimeTerminator(m)
 	return m, nil
@@ -1167,6 +1180,16 @@ func (m *Manager) ingestCompletedWorkspace(job Job, workerID, outDir string, log
 		return
 	}
 
+	// Explicit contract dispatch: schema_version="1.2" routes strictly to InventoryIngestor;
+	// contract 1.0/1.1 continue through the existing untouched ingestion pipeline.
+	var versionProbe struct {
+		SchemaVersion string `json:"schema_version"`
+	}
+	if err := json.Unmarshal(rawResult, &versionProbe); err == nil && versionProbe.SchemaVersion == WorkerResultSchemaVersionV1_2 {
+		m.ingestCompletedInventoryWorkspace(ingestCtx, job, workerID, outDir, rawResult, logSnap)
+		return
+	}
+
 	payload, _, _, parseErr := ParseStrictWorkerResult(bytes.NewReader(rawResult), m.cfg.MaxResultBytes, m.cfg.MaxArtifacts)
 	if parseErr != nil {
 		failWithCrashEvidence(FailureWorkerCrash, "worker emitted invalid worker-result.v1 payload", "invalid_result_schema")
@@ -1269,6 +1292,233 @@ func (m *Manager) ingestCompletedWorkspace(job Job, workerID, outDir string, log
 			_, _ = m.attachHostCrashEvidence(ingestCtx, curAfter, runtime.WaitResult{ExitCode: 0}, logSnap, outDir, FailureScopeViolation, "scope violation during result ingestion", "result_ingest_scope_violation")
 		}
 	}
+}
+
+func (m *Manager) ingestCompletedInventoryWorkspace(
+	ingestCtx context.Context,
+	job Job,
+	workerID, outDir string,
+	rawResult []byte,
+	logSnap containerLogSnapshot,
+) {
+	failWithCrashEvidence := func(fc, msg, reasonKey string) {
+		m.finalizeTerminalTransition(job.ID, StatusFailed, fc, msg, reasonKey)
+		if curAfter, gErr := m.svc.GetByID(context.Background(), job.ID); gErr == nil && curAfter.Status != StatusCompleted {
+			_, _ = m.attachHostCrashEvidence(ingestCtx, curAfter, runtime.WaitResult{ExitCode: 0}, logSnap, outDir, fc, msg, "inventory_workspace_fallback:"+reasonKey)
+		}
+		// Ensure exploration reflects failure without creating any receipt.
+		if m.svc != nil && m.svc.db != nil {
+			_, _ = m.svc.db.ExecContext(context.WithoutCancel(ingestCtx), `
+				UPDATE explorations
+				   SET status = 'FAILED', finished_at = COALESCE(finished_at, NOW())
+				 WHERE execution_job_id = $1::uuid AND project_id = $2::uuid
+				   AND status IN ('QUEUED', 'RUNNING')`, job.ID, job.ProjectID)
+		}
+	}
+
+	if m.inventoryIngestor == nil || m.svc == nil || m.svc.db == nil {
+		failWithCrashEvidence(FailureWorkerCrash, "inventory ingestor not configured for contract 1.2", "inventory_ingestor_missing")
+		return
+	}
+	if job.Module != ModuleExploration {
+		failWithCrashEvidence(FailureScopeViolation, "contract 1.2 requires exploration module", "invalid_contract_module")
+		return
+	}
+	if strings.TrimSpace(job.VerifiedPlanHash) == "" {
+		failWithCrashEvidence(FailureScopeViolation, "contract 1.2 requires approved verified_plan_hash", "missing_verified_plan_hash")
+		return
+	}
+
+	parsed, parseErr := ParseWorkerResultV1_2(bytes.NewReader(rawResult), m.cfg.MaxResultBytes)
+	if parseErr != nil {
+		failWithCrashEvidence(FailureWorkerCrash, "worker emitted invalid worker-result.v1.2 payload", "invalid_result_v12_schema")
+		return
+	}
+	if !strings.EqualFold(parsed.ExecutionID, job.ID) {
+		failWithCrashEvidence(FailureScopeViolation, "worker-result.v1.2 execution_id does not match claimed job", "execution_id_mismatch")
+		return
+	}
+
+	// Verify job is bound to an approved exploration record matching manifest project, target, exploration, and generation.
+	var dbExpID, dbTargetID string
+	var dbGen int64
+	if err := m.svc.db.QueryRowContext(ingestCtx, `
+		SELECT id::text, target_id::text, inventory_generation
+		  FROM explorations
+		 WHERE execution_job_id = $1::uuid AND project_id = $2::uuid`,
+		job.ID, job.ProjectID,
+	).Scan(&dbExpID, &dbTargetID, &dbGen); err != nil {
+		failWithCrashEvidence(FailureScopeViolation, "no exploration bound to contract 1.2 execution job", "exploration_binding_missing")
+		return
+	}
+	dm := parsed.DiscoveryMetadata
+	if !strings.EqualFold(dm.ProjectID, job.ProjectID) ||
+		!strings.EqualFold(dm.TargetID, dbTargetID) ||
+		!strings.EqualFold(dm.ExplorationID, dbExpID) ||
+		dm.InventoryGeneration != dbGen {
+		failWithCrashEvidence(FailureScopeViolation, "contract 1.2 manifest does not match approved exploration binding", "exploration_binding_mismatch")
+		return
+	}
+
+	// Guard against cancelled/timed-out job transitions overwriting terminal state.
+	curJob, curErr := m.svc.GetByID(ingestCtx, job.ID)
+	if curErr != nil {
+		return
+	}
+	if curJob.Status != StatusRunning && curJob.Status != StatusCompleted {
+		m.logger.Info("skipping_inventory_ingest_for_terminal_job",
+			slog.String("execution_id", job.ID),
+			slog.String("status", curJob.Status),
+		)
+		return
+	}
+
+	// Open declared JSONL artifact without following symlinks and fail closed if missing/oversized.
+	art := parsed.InventoryArtifact
+	rc, _, openErr := OpenWorkspaceReadCloserNoSymlink(outDir, art.RelativePath, MaxInventoryJSONLBytes)
+	if openErr != nil {
+		fc := FailureWorkerCrash
+		msg := "declared inventory JSONL artifact missing or unreadable"
+		if errors.Is(openErr, ErrWorkspaceSecurity) {
+			fc = FailureScopeViolation
+			msg = "unsafe symlink rejected while reading inventory JSONL artifact"
+		}
+		failWithCrashEvidence(fc, msg, "inventory_artifact_read_failed")
+		return
+	}
+	defer func() { _ = rc.Close() }()
+
+	// Map contract 1.2 outcome to execution_results.outcome CHECK ('Passed','Failed','Skipped','Error') — never insert 'Blocked'.
+	dbOutcome := parsed.Outcome
+	expStatus := "COMPLETED"
+	finalJobStatus := StatusCompleted
+	var blockedReason *string
+	switch parsed.Outcome {
+	case "Blocked":
+		dbOutcome = "Failed"
+		expStatus = "BLOCKED"
+		finalJobStatus = StatusFailed
+		blockedReason = parsed.BlockedReason
+	case "Failed":
+		dbOutcome = "Failed"
+		expStatus = "FAILED"
+		finalJobStatus = StatusFailed
+	case "Error":
+		dbOutcome = "Error"
+		expStatus = "FAILED"
+		finalJobStatus = StatusFailed
+	case "Skipped":
+		dbOutcome = "Skipped"
+		expStatus = "COMPLETED"
+	default:
+		dbOutcome = "Passed"
+		expStatus = "COMPLETED"
+	}
+
+	summaryMetrics := map[string]any{
+		"schema_version":          parsed.SchemaVersion,
+		"discovery_mode":          dm.DiscoveryMode,
+		"inventory_generation":    dm.InventoryGeneration,
+		"is_partial":              parsed.IsPartial,
+		"pages_visited":           dm.BudgetStats.PagesVisited,
+		"elements_discovered":     dm.BudgetStats.ElementsDiscovered,
+		"elements_out_of_scope":   dm.BudgetStats.ElementsOutOfScope,
+		"warnings_count":          len(parsed.Warnings),
+		"inventory_artifact_path": art.RelativePath,
+	}
+	metricsJSON, _ := json.Marshal(summaryMetrics)
+
+	// Upsert idempotent execution_results row (required FK for evidence); receipt is NOT created until Ingest succeeds.
+	var execResultID string
+	if err := m.svc.db.QueryRowContext(ingestCtx, `
+		INSERT INTO execution_results (project_id, execution_job_id, outcome, summary_metrics, duration_ms)
+		VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5)
+		ON CONFLICT (execution_job_id) DO UPDATE SET
+			outcome = EXCLUDED.outcome,
+			summary_metrics = EXCLUDED.summary_metrics,
+			duration_ms = EXCLUDED.duration_ms
+		RETURNING id::text`,
+		job.ProjectID, job.ID, dbOutcome, string(metricsJSON), parsed.DurationMs,
+	).Scan(&execResultID); err != nil {
+		failWithCrashEvidence(FailureWorkerCrash, "failed to persist execution_results for contract 1.2", "execution_result_upsert_failed")
+		return
+	}
+
+	attemptNum := job.AttemptNumber
+	if attemptNum < 1 {
+		attemptNum = 1
+	} else if attemptNum > 2 {
+		attemptNum = 2
+	}
+
+	// Execute full A4.4/A4.5 verified ingestion (digest/size verify -> Stage -> Reserve -> Promote -> OpenVerified -> TX-B + Receipt).
+	ingestOut, ingErr := m.inventoryIngestor.Ingest(ingestCtx, InventoryIngestInput{
+		ProjectID:         job.ProjectID,
+		TargetID:          dbTargetID,
+		ExplorationID:     dbExpID,
+		ExecutionJobID:    job.ID,
+		ExecutionResultID: execResultID,
+		AttemptNumber:     attemptNum,
+		Result:            parsed,
+		ArtifactReader:    rc,
+	})
+	if ingErr != nil {
+		fc := FailureWorkerCrash
+		if errors.Is(ingErr, ErrInventoryTenantMismatch) {
+			fc = FailureScopeViolation
+		}
+		failWithCrashEvidence(fc, "contract 1.2 inventory ingestion failed: "+ingErr.Error(), "inventory_ingest_failed")
+		return
+	}
+
+	expSummary := fmt.Sprintf("Comprehensive discovery gen=%d pages=%d elements=%d partial=%t",
+		dm.InventoryGeneration, dm.BudgetStats.PagesVisited, dm.BudgetStats.ElementsDiscovered, parsed.IsPartial)
+	_, _ = m.svc.db.ExecContext(ingestCtx, `
+		UPDATE explorations
+		   SET status = $2,
+		       pages_visited = $3,
+		       summary = $4,
+		       blocked_reason = $5,
+		       finished_at = COALESCE(finished_at, NOW())
+		 WHERE id = $1::uuid AND project_id = $6::uuid`,
+		dbExpID, expStatus, dm.BudgetStats.PagesVisited, expSummary, blockedReason, job.ProjectID,
+	)
+
+	if curJob.Status == StatusRunning {
+		if _, tErr := m.svc.Transition(ingestCtx, job.ID, StatusCollecting, TransitionOptions{
+			Reason: "inventory_v12_collecting",
+		}); tErr == nil {
+			curJob.Status = StatusCollecting
+		}
+	}
+	if curJob.Status == StatusCollecting || curJob.Status == StatusAnalyzing || curJob.Status == StatusRunning {
+		if finalJobStatus == StatusCompleted {
+			_, _ = m.svc.Transition(ingestCtx, job.ID, StatusCompleted, TransitionOptions{
+				Reason: "inventory_v12_ingested",
+			})
+		} else {
+			fc := FailureWorkerCrash
+			if parsed.FailureClassification != nil && *parsed.FailureClassification != "" {
+				fc = *parsed.FailureClassification
+			}
+			msg := "comprehensive discovery finished with non-passing outcome"
+			if blockedReason != nil && *blockedReason != "" {
+				msg = *blockedReason
+			}
+			m.finalizeTerminalTransition(job.ID, StatusFailed, fc, msg, "inventory_v12_non_passing")
+		}
+	}
+
+	m.logger.Info("inventory_v12_ingested",
+		slog.String("execution_id", job.ID),
+		slog.String("exploration_id", dbExpID),
+		slog.String("worker_id", workerID),
+		slog.String("receipt_id", ingestOut.ReceiptID),
+		slog.String("status", ingestOut.Status),
+		slog.Bool("idempotent", ingestOut.Idempotent),
+		slog.Int("pages_upserted", ingestOut.PagesUpserted),
+		slog.Int("elements_upserted", ingestOut.ElementsUpserted),
+	)
 }
 
 func (m *Manager) ingestFailureDiagnostics(
@@ -2045,6 +2295,14 @@ func (m *Manager) reapOrphansSafe(ctx context.Context) {
 				}
 				_ = removeExecutionWorkDir(workDir)
 			}
+		}
+	}
+
+	if m.inventoryIngestor != nil {
+		if expiredCount, _, rErr := m.inventoryIngestor.ReapExpiredBlobReservations(reapCtx, 10*time.Minute); rErr != nil {
+			m.logger.Warn("reap_expired_blob_reservations_failed", slog.String("error", rErr.Error()))
+		} else if expiredCount > 0 {
+			m.logger.Info("reaped_expired_blob_reservations", slog.Int("expired_count", expiredCount))
 		}
 	}
 }

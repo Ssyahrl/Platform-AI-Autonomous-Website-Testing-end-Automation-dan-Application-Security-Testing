@@ -809,6 +809,172 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden403' }
         '404': { $ref: '#/components/responses/NotFound404' }
 
+  /explorations/{explorationId}/inventory:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: Get comprehensive discovery inventory overview for an exploration (read-only)
+      description: Returns generation metadata, partial state, budget stats, warnings, target counts, and optional final receipt metadata without exposing internal storage paths.
+      responses:
+        '200':
+          description: Exploration inventory overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryOverview'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}/inventory/pages:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: List discovered pages for an exploration target (read-only)
+      parameters:
+        - name: scope_status
+          in: query
+          schema:
+            type: string
+            enum: [IN_SCOPE, OUT_OF_SCOPE]
+        - name: inspection_status
+          in: query
+          schema:
+            type: string
+            enum: [COMPLETED, PARTIAL, INACCESSIBLE, SKIPPED_OUT_OF_SCOPE]
+        - name: discovery_status
+          in: query
+          schema:
+            type: string
+            enum: [ACTIVE, STALE, ARCHIVED]
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of discovered pages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedDiscoveredPages'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}/inventory/elements:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: List discovered interactive elements for an exploration target (read-only)
+      parameters:
+        - name: page_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: scope_status
+          in: query
+          schema:
+            type: string
+            enum: [IN_SCOPE, OUT_OF_SCOPE]
+        - name: discovery_status
+          in: query
+          schema:
+            type: string
+            enum: [ACTIVE, STALE, ARCHIVED]
+        - name: disposition_status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, HAS_TEST_CASE, BLOCKED, INACCESSIBLE, SKIPPED_WITH_REASON]
+        - name: identity_confidence
+          in: query
+          schema:
+            type: string
+            enum: [STABLE, FALLBACK_ORDINAL, AMBIGUOUS]
+        - name: element_type
+          in: query
+          schema:
+            type: string
+            maxLength: 40
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of interactive elements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedInteractiveElements'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}/inventory/links:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: List test case to interactive element links for an exploration target (read-only)
+      parameters:
+        - name: test_case_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: interactive_element_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of test case element links
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedElementLinks'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}/inventory/receipt:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: Get final inventory ingestion receipt and safe artifact metadata (read-only)
+      description: Returns receipt digests and safe evidence metadata for the accepted exploration inventory artifact. Never exposes internal filesystem or storage paths.
+      responses:
+        '200':
+          description: Inventory receipt and evidence metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReceiptInfo'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
   /features/{featureId}:
     parameters:
       - $ref: '#/components/parameters/FeatureId'
@@ -4983,6 +5149,8 @@ components:
               additionalProperties:
                 type: integer
                 minimum: 0
+            inventory:
+              $ref: '#/components/schemas/InventoryOverview'
 
     ExplorationObservation:
       type: object
@@ -5033,4 +5201,269 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/ExplorationObservation' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    InventoryReceiptInfo:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - exploration_id
+        - inventory_generation
+        - worker_raw_digest
+        - server_stored_redacted_digest
+        - evidence_id
+        - evidence_type
+        - file_name
+        - mime_type
+        - size_bytes
+        - sha256_digest
+        - accepted_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        exploration_id: { type: string, format: uuid }
+        inventory_generation: { type: integer, minimum: 1 }
+        worker_raw_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        server_stored_redacted_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        evidence_id: { type: string, format: uuid }
+        evidence_type: { type: string }
+        file_name: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer, minimum: 0 }
+        sha256_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        accepted_at: { type: string, format: date-time }
+
+    InventoryOverview:
+      type: object
+      required:
+        - exploration_id
+        - project_id
+        - target_id
+        - inventory_generation
+        - is_partial
+        - partial_reason_code
+        - partial_reason_detail
+        - budget_stats
+        - warnings
+        - pages_count
+        - elements_count
+        - stale_elements_count
+        - out_of_scope_elements_count
+        - receipt
+      properties:
+        exploration_id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        inventory_generation: { type: integer, minimum: 1 }
+        is_partial: { type: boolean }
+        partial_reason_code: { type: [string, 'null'] }
+        partial_reason_detail: { type: [string, 'null'] }
+        budget_stats:
+          type: object
+          additionalProperties: true
+        warnings:
+          type: array
+          items: { type: string }
+        pages_count: { type: integer, minimum: 0 }
+        elements_count: { type: integer, minimum: 0 }
+        stale_elements_count: { type: integer, minimum: 0 }
+        out_of_scope_elements_count: { type: integer, minimum: 0 }
+        receipt:
+          oneOf:
+            - $ref: '#/components/schemas/InventoryReceiptInfo'
+            - type: 'null'
+
+    DiscoveredPage:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - canonical_url
+        - raw_url_redacted
+        - state_hash
+        - auth_context
+        - page_title
+        - http_status
+        - inspection_status
+        - scope_status
+        - out_of_scope_reason_code
+        - out_of_scope_reason
+        - discovery_status
+        - is_partial
+        - partial_reason_code
+        - partial_reason_detail
+        - last_accepted_generation
+        - last_seen_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        canonical_url: { type: string }
+        raw_url_redacted: { type: string }
+        state_hash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        auth_context: { type: string }
+        page_title: { type: string, maxLength: 250 }
+        http_status: { type: [integer, 'null'], minimum: 100, maximum: 599 }
+        inspection_status:
+          type: string
+          enum: [COMPLETED, PARTIAL, INACCESSIBLE, SKIPPED_OUT_OF_SCOPE]
+        scope_status:
+          type: string
+          enum: [IN_SCOPE, OUT_OF_SCOPE]
+        out_of_scope_reason_code: { type: [string, 'null'] }
+        out_of_scope_reason: { type: [string, 'null'] }
+        discovery_status:
+          type: string
+          enum: [ACTIVE, STALE, ARCHIVED]
+        is_partial: { type: boolean }
+        partial_reason_code: { type: [string, 'null'] }
+        partial_reason_detail: { type: [string, 'null'] }
+        last_accepted_generation: { type: integer, minimum: 0 }
+        last_seen_at: { type: string, format: date-time }
+
+    InteractiveElement:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - page_id
+        - element_uid
+        - element_type
+        - accessible_name
+        - locator_strategy
+        - locator_fallbacks
+        - anchor_source
+        - identity_confidence
+        - discovery_source
+        - parent_component
+        - frame_path
+        - shadow_host_chain
+        - auth_context
+        - associated_journey
+        - is_visible
+        - is_enabled
+        - interaction_risk
+        - scope_status
+        - out_of_scope_reason_code
+        - out_of_scope_reason
+        - discovery_status
+        - disposition_status
+        - disposition_reason_code
+        - disposition_reason_detail
+        - evidence_id
+        - last_seen_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        page_id: { type: string, format: uuid }
+        element_uid: { type: string, pattern: '^[0-9a-f]{64}$' }
+        element_type: { type: string, maxLength: 40 }
+        accessible_name: { type: string, maxLength: 250 }
+        locator_strategy: { type: string }
+        locator_fallbacks:
+          type: array
+          items: { type: string }
+        anchor_source:
+          type: string
+          enum: [domain_key, test_id, stable_id, form_name, accessible_name, canonical_href, structural_fallback]
+        identity_confidence:
+          type: string
+          enum: [STABLE, FALLBACK_ORDINAL, AMBIGUOUS]
+        discovery_source:
+          type: string
+          enum: [dom, ax_tree, both]
+        parent_component: { type: string, maxLength: 160 }
+        frame_path: { type: string, maxLength: 200 }
+        shadow_host_chain: { type: string, maxLength: 200 }
+        auth_context: { type: string, maxLength: 64 }
+        associated_journey: { type: string, maxLength: 120 }
+        is_visible: { type: boolean }
+        is_enabled: { type: boolean }
+        interaction_risk:
+          type: string
+          enum: [read_only, safe_ui_expand, form_mutation, destructive, external_nav, auth_barrier, get_mutation_suspected]
+        scope_status:
+          type: string
+          enum: [IN_SCOPE, OUT_OF_SCOPE]
+        out_of_scope_reason_code: { type: [string, 'null'] }
+        out_of_scope_reason: { type: [string, 'null'] }
+        discovery_status:
+          type: string
+          enum: [ACTIVE, STALE, ARCHIVED]
+        disposition_status:
+          type: string
+          enum: [PENDING, HAS_TEST_CASE, BLOCKED, INACCESSIBLE, SKIPPED_WITH_REASON]
+        disposition_reason_code: { type: [string, 'null'] }
+        disposition_reason_detail: { type: [string, 'null'] }
+        evidence_id: { type: [string, 'null'], format: uuid }
+        last_seen_at: { type: string, format: date-time }
+
+    ElementLink:
+      type: object
+      required:
+        - id
+        - project_id
+        - test_case_id
+        - test_case_code
+        - test_case_title
+        - classification
+        - interactive_element_id
+        - element_uid
+        - element_type
+        - accessible_name
+        - disposition_status
+        - link_source
+        - created_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        test_case_id: { type: string, format: uuid }
+        test_case_code: { type: string }
+        test_case_title: { type: string }
+        classification:
+          type: string
+          enum: [Positive, Negative, Boundary, Edge Case]
+        interactive_element_id: { type: string, format: uuid }
+        element_uid: { type: string, pattern: '^[0-9a-f]{64}$' }
+        element_type: { type: string }
+        accessible_name: { type: string }
+        disposition_status:
+          type: string
+          enum: [PENDING, HAS_TEST_CASE, BLOCKED, INACCESSIBLE, SKIPPED_WITH_REASON]
+        link_source:
+          type: string
+          enum: [manual, qa_agent, explorer]
+        created_at: { type: string, format: date-time }
+
+    PaginatedDiscoveredPages:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/DiscoveredPage' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    PaginatedInteractiveElements:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/InteractiveElement' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    PaginatedElementLinks:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ElementLink' }
         pagination: { $ref: '#/components/schemas/PaginationMeta' }

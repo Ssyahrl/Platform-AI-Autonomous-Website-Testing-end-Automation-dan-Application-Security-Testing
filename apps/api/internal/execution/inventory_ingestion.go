@@ -1062,7 +1062,26 @@ func (ing *InventoryIngestor) Ingest(ctx context.Context, in InventoryIngestInpu
 			return InventoryIngestOutput{}, err
 		}
 
-		budgetJSON, err := json.Marshal(dm.BudgetStats)
+		budgetMap := map[string]any{
+			"pages_visited":           dm.BudgetStats.PagesVisited,
+			"pages_partial":           dm.BudgetStats.PagesPartial,
+			"elements_discovered":     dm.BudgetStats.ElementsDiscovered,
+			"elements_out_of_scope":   dm.BudgetStats.ElementsOutOfScope,
+			"ui_expansions_performed": dm.BudgetStats.UIExpansionsPerformed,
+			"duration_ms":             dm.BudgetStats.DurationMs,
+			"limits_hit":              dm.BudgetStats.LimitsHit,
+		}
+		if len(in.Result.Warnings) > 0 {
+			capped := in.Result.Warnings
+			if len(capped) > MaxInventoryWarnings {
+				capped = capped[:MaxInventoryWarnings]
+			}
+			budgetMap["warnings"] = capped
+		}
+		if dm.BudgetStats.LimitsHit == nil {
+			budgetMap["limits_hit"] = []string{}
+		}
+		budgetJSON, err := json.Marshal(budgetMap)
 		if err != nil {
 			return InventoryIngestOutput{}, err
 		}

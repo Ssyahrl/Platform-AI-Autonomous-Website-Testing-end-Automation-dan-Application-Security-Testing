@@ -53,11 +53,12 @@ type ExplorationDTO struct {
 	CreatedAt      string  `json:"created_at"`
 }
 
-// ExplorationDetailDTO matches OpenAPI ExplorationDetail.
+// ExplorationDetailDTO matches OpenAPI ExplorationDetail, extended backward-compatibly with optional inventory overview metadata.
 type ExplorationDetailDTO struct {
 	ExplorationDTO
-	ObservationsCount  int            `json:"observations_count"`
-	ObservationSummary map[string]int `json:"observation_summary"`
+	ObservationsCount  int                            `json:"observations_count"`
+	ObservationSummary map[string]int                 `json:"observation_summary"`
+	Inventory          *exploration.InventoryOverview `json:"inventory,omitempty"`
 }
 
 // ExplorationObservationDTO matches OpenAPI ExplorationObservation.
@@ -170,11 +171,189 @@ func (h *ExplorationHandler) HandleGetDetail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	var invPtr *exploration.InventoryOverview
+	if ov, ovErr := h.expSvc.GetInventoryOverview(r.Context(), u.ID, expID); ovErr == nil {
+		invPtr = &ov
+	}
+
 	httpx.WriteJSON(w, http.StatusOK, ExplorationDetailDTO{
 		ExplorationDTO:     toExplorationDTO(detail.Exploration),
 		ObservationsCount:  detail.ObservationsCount,
 		ObservationSummary: detail.ObservationSummary,
+		Inventory:          invPtr,
 	})
+}
+
+// HandleGetInventoryOverview handles GET /api/v1/explorations/{explorationId}/inventory.
+func (h *ExplorationHandler) HandleGetInventoryOverview(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.expSvc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Exploration service unavailable", nil)
+		return
+	}
+	ov, err := h.expSvc.GetInventoryOverview(r.Context(), u.ID, chi.URLParam(r, "explorationId"))
+	if err != nil {
+		h.writeServiceError(w, r, "exploration_inventory_overview_failed_internal", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, ov)
+}
+
+// HandleListInventoryPages handles GET /api/v1/explorations/{explorationId}/inventory/pages.
+func (h *ExplorationHandler) HandleListInventoryPages(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.expSvc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Exploration service unavailable", nil)
+		return
+	}
+	q := r.URL.Query()
+	page, limit, errMsg, ok := parsePaginationParams(q)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", errMsg, nil)
+		return
+	}
+	f := exploration.DiscoveredPageFilter{
+		ScopeStatus:      optQueryStr(q, "scope_status"),
+		InspectionStatus: optQueryStr(q, "inspection_status"),
+		DiscoveryStatus:  optQueryStr(q, "discovery_status"),
+		Search:           optQueryStr(q, "search"),
+		Page:             page,
+		Limit:            limit,
+	}
+	res, err := h.expSvc.ListDiscoveredPages(r.Context(), u.ID, chi.URLParam(r, "explorationId"), f)
+	if err != nil {
+		h.writeServiceError(w, r, "exploration_inventory_pages_failed_internal", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// HandleListInventoryElements handles GET /api/v1/explorations/{explorationId}/inventory/elements.
+func (h *ExplorationHandler) HandleListInventoryElements(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.expSvc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Exploration service unavailable", nil)
+		return
+	}
+	q := r.URL.Query()
+	page, limit, errMsg, ok := parsePaginationParams(q)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", errMsg, nil)
+		return
+	}
+	f := exploration.InteractiveElementFilter{
+		PageID:             optQueryStr(q, "page_id"),
+		ScopeStatus:        optQueryStr(q, "scope_status"),
+		DiscoveryStatus:    optQueryStr(q, "discovery_status"),
+		DispositionStatus:  optQueryStr(q, "disposition_status"),
+		IdentityConfidence: optQueryStr(q, "identity_confidence"),
+		ElementType:        optQueryStr(q, "element_type"),
+		Search:             optQueryStr(q, "search"),
+		Page:               page,
+		Limit:              limit,
+	}
+	res, err := h.expSvc.ListInteractiveElements(r.Context(), u.ID, chi.URLParam(r, "explorationId"), f)
+	if err != nil {
+		h.writeServiceError(w, r, "exploration_inventory_elements_failed_internal", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// HandleListInventoryLinks handles GET /api/v1/explorations/{explorationId}/inventory/links.
+func (h *ExplorationHandler) HandleListInventoryLinks(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.expSvc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Exploration service unavailable", nil)
+		return
+	}
+	q := r.URL.Query()
+	page, limit, errMsg, ok := parsePaginationParams(q)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", errMsg, nil)
+		return
+	}
+	f := exploration.ElementLinkFilter{
+		TestCaseID: optQueryStr(q, "test_case_id"),
+		ElementID:  optQueryStr(q, "interactive_element_id"),
+		Page:       page,
+		Limit:      limit,
+	}
+	res, err := h.expSvc.ListElementLinks(r.Context(), u.ID, chi.URLParam(r, "explorationId"), f)
+	if err != nil {
+		h.writeServiceError(w, r, "exploration_inventory_links_failed_internal", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// HandleGetInventoryReceipt handles GET /api/v1/explorations/{explorationId}/inventory/receipt.
+func (h *ExplorationHandler) HandleGetInventoryReceipt(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.expSvc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Exploration service unavailable", nil)
+		return
+	}
+	rcpt, err := h.expSvc.GetInventoryReceipt(r.Context(), u.ID, chi.URLParam(r, "explorationId"))
+	if err != nil {
+		h.writeServiceError(w, r, "exploration_inventory_receipt_failed_internal", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rcpt)
+}
+
+func optQueryStr(q interface {
+	Has(string) bool
+	Get(string) string
+}, key string) *string {
+	if !q.Has(key) {
+		return nil
+	}
+	v := q.Get(key)
+	return &v
+}
+
+func parsePaginationParams(q interface {
+	Has(string) bool
+	Get(string) string
+}) (int, int, string, bool) {
+	page := exploration.DefaultPage
+	limit := exploration.DefaultLimit
+	if q.Has("page") {
+		p, err := strconv.Atoi(strings.TrimSpace(q.Get("page")))
+		if err != nil || p < 1 {
+			return 0, 0, "Query parameter 'page' must be an integer >= 1", false
+		}
+		page = p
+	}
+	if q.Has("limit") {
+		l, err := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+		if err != nil || l < 1 || l > exploration.MaxLimit {
+			return 0, 0, "Query parameter 'limit' must be an integer between 1 and 100", false
+		}
+		limit = l
+	}
+	return page, limit, "", true
 }
 
 // HandleListObservations handles GET /api/v1/explorations/{explorationId}/observations.
