@@ -1,6 +1,8 @@
 import type { Page } from 'playwright-core';
 import type { ExplorationObservation } from './types';
 import type { SecretRedactor } from './redactor';
+import type { ElementIdentityCandidate } from './element-identity';
+import type { PagePartialReasonCode } from './discovery-budget';
 import { assessInteractiveControlRisk } from './safety';
 import { normalizeCrawlURL } from './crawl-controls';
 
@@ -298,6 +300,8 @@ export interface InspectPageOptions {
   stripAllQueryParams: boolean;
   includeNavTargetKeys: Set<string>;
   skipDuplicateFormInspection?: boolean;
+  maxControls?: number;
+  maxLinks?: number;
 }
 
 /**
@@ -319,7 +323,10 @@ export async function inspectRenderedPage(
     includeNavTargetKeys,
   } = opts;
 
-  const rawDom: RawDomInspection = await page.evaluate(() => {
+  const maxControlsLimit = opts.maxControls ?? 60;
+  const maxLinksLimit = opts.maxLinks ?? 200;
+
+  const rawDom: RawDomInspection = await page.evaluate(({ maxControls, maxLinks }) => {
     const cleanText = (s: string | null | undefined, max = 160): string =>
       (s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -378,7 +385,7 @@ export async function inspectRenderedPage(
         testId: cleanText(getTestId(a), 80),
         inNav: Boolean(a.closest('nav, header, [role="navigation"]')),
       });
-      if (links.length >= 200) {
+      if (links.length >= maxLinks) {
         break;
       }
     }
@@ -462,7 +469,7 @@ export async function inspectRenderedPage(
         insideForm: Boolean(parentForm),
         formMethod: parentForm ? (parentForm.getAttribute('method') || 'GET').toUpperCase() : '',
       });
-      if (controls.length >= 60) {
+      if (controls.length >= maxControls) {
         break;
       }
     }
@@ -535,7 +542,7 @@ export async function inspectRenderedPage(
       validationAlerts,
       barriers,
     };
-  });
+  }, { maxControls: maxControlsLimit, maxLinks: maxLinksLimit });
 
   const observedAt = new Date().toISOString();
   const safeTitle = redactor.redact(rawDom.title, 250);
@@ -867,5 +874,585 @@ export async function inspectRenderedPage(
     observations,
     hasBlockingRootBarrier,
     rootBarrierReason,
+  };
+}
+
+// --- E6-T02b-B2: Comprehensive DOM + Accessibility Tree Page Inspection ---
+
+export interface ComprehensivePageInspectionOptions {
+  canonicalUrl: string;
+  normalizedPath: string;
+  authorizedOrigin: string;
+  maxElementsPerPage: number;
+  maxDomSnapshotBytes: number;
+  maxAxTreeBytes: number;
+  redactor: SecretRedactor;
+}
+
+export interface ComprehensivePageInspectionResult {
+  title: string;
+  domCandidates: ElementIdentityCandidate[];
+  axCandidates: ElementIdentityCandidate[];
+  discoveredLinkUrls: string[];
+  activeTabIds: string[];
+  openDialogNames: string[];
+  expandedAccordionIds: string[];
+  hasCaptcha: boolean;
+  hasOtpWall: boolean;
+  isPartial: boolean;
+  partialReasonCode: PagePartialReasonCode | null;
+  partialReasonDetail: string | null;
+  domBytesEstimate: number;
+  axBytesEstimate: number;
+}
+
+const INTERACTIVE_AX_ROLES = new Set([
+  'button',
+  'link',
+  'textbox',
+  'searchbox',
+  'combobox',
+  'listbox',
+  'checkbox',
+  'radio',
+  'switch',
+  'tab',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'slider',
+  'spinbutton',
+]);
+
+function mapAxRoleToElementType(role: string): string {
+  switch (role) {
+    case 'textbox':
+      return 'input';
+    case 'searchbox':
+      return 'search';
+    case 'combobox':
+    case 'listbox':
+      return 'select';
+    case 'menuitem':
+    case 'menuitemcheckbox':
+    case 'menuitemradio':
+      return 'button';
+    case 'switch':
+      return 'checkbox';
+    case 'spinbutton':
+      return 'input';
+    case 'slider':
+      return 'custom_interactive';
+    default:
+      return role;
+  }
+}
+
+function walkAriaSnapshotNode(
+  node: unknown,
+  normalizedPath: string,
+  out: ElementIdentityCandidate[],
+  maxNodes: number,
+  landmark: string,
+  framePath: string,
+): void {
+  if (out.length >= maxNodes || node === null || node === undefined) {
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      walkAriaSnapshotNode(child, normalizedPath, out, maxNodes, landmark, framePath);
+      if (out.length >= maxNodes) return;
+    }
+    return;
+  }
+  if (typeof node === 'string') {
+    return;
+  }
+  if (typeof node !== 'object') {
+    return;
+  }
+
+  const obj = node as Record<string, unknown>;
+  const roleRaw = typeof obj.role === 'string' ? obj.role.toLowerCase().trim() : '';
+  const nameRaw = typeof obj.name === 'string' ? obj.name.trim() : '';
+  const nextLandmark = ['main', 'navigation', 'nav', 'header', 'banner', 'footer', 'contentinfo', 'dialog', 'region', 'form'].includes(roleRaw)
+    ? roleRaw
+    : landmark;
+
+  if (roleRaw && INTERACTIVE_AX_ROLES.has(roleRaw)) {
+    const elementType = mapAxRoleToElementType(roleRaw);
+    const disabled = obj.disabled === true;
+    const expanded = typeof obj.expanded === 'boolean' ? String(obj.expanded) : undefined;
+    out.push({
+      normalizedPath,
+      framePath,
+      shadowHostChain: '',
+      parentLandmark: nextLandmark,
+      elementType,
+      role: roleRaw,
+      accessibleName: nameRaw.slice(0, 160),
+      discoverySource: 'ax_tree',
+      isVisible: true,
+      isEnabled: !disabled,
+      ariaExpanded: expanded,
+      locatorStrategy: nameRaw
+        ? `role=${roleRaw}[name="${escapeSelectorLiteral(nameRaw.slice(0, 80))}"]`
+        : `role=${roleRaw}`,
+      locatorFallbacks: [],
+    });
+  }
+
+  if (Array.isArray(obj.children)) {
+    for (const child of obj.children) {
+      walkAriaSnapshotNode(child, normalizedPath, out, maxNodes, nextLandmark, framePath);
+      if (out.length >= maxNodes) return;
+    }
+  }
+}
+
+/**
+ * Inspects a rendered page using BOTH DOM (including open Shadow DOM + iframe metadata)
+ * and Playwright's Accessibility Tree (ariaSnapshotJSON).
+ * Never mutates target state, never exceeds configured element/byte budgets silently,
+ * and never enters cross-origin iframes.
+ */
+export async function inspectComprehensivePage(
+  page: Page,
+  opts: ComprehensivePageInspectionOptions,
+): Promise<ComprehensivePageInspectionResult> {
+  const {
+    canonicalUrl,
+    normalizedPath,
+    authorizedOrigin,
+    maxElementsPerPage,
+    maxDomSnapshotBytes,
+    maxAxTreeBytes,
+    redactor,
+  } = opts;
+
+  const domResult = await page.evaluate(
+    ({ normPath, authOrigin, maxEls, maxDomBytes }) => {
+      const cleanText = (s: string | null | undefined, max = 160): string =>
+        (s || '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+      const getTestId = (el: Element): string =>
+        el.getAttribute('data-testid') ||
+        el.getAttribute('data-test-id') ||
+        el.getAttribute('data-test') ||
+        el.getAttribute('data-qa') ||
+        '';
+
+      const getDomainKey = (el: Element): string => {
+        const attrs = ['data-item-id', 'data-sentriq-id', 'data-product-id', 'data-row-key', 'data-entity-id'];
+        for (const attr of attrs) {
+          const val = (el.getAttribute(attr) || '').trim();
+          if (val) return `${attr}=${val}`;
+        }
+        return '';
+      };
+
+      const getLandmark = (el: Element): string => {
+        const lm = el.closest('main, nav, header, footer, aside, [role="dialog"], [role="main"], [role="navigation"], [role="region"], form');
+        if (!lm) return 'document';
+        const r = lm.getAttribute('role');
+        if (r) return r.toLowerCase();
+        return lm.tagName.toLowerCase();
+      };
+
+      const getLabelFor = (el: Element, root: Document | ShadowRoot): string => {
+        const id = el.getAttribute('id');
+        if (id) {
+          try {
+            const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id;
+            const lbl = root.querySelector(`label[for="${escaped}"]`);
+            if (lbl) return cleanText(lbl.textContent, 120);
+          } catch {
+            // ignore bad CSS id
+          }
+        }
+        const parentLbl = el.closest('label');
+        if (parentLbl) return cleanText(parentLbl.textContent, 120);
+        return '';
+      };
+
+      const isElVisible = (el: Element): boolean => {
+        if ((el as HTMLElement).hidden) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+          return false;
+        }
+        if (el.getAttribute('aria-hidden') === 'true') {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 || rect.height > 0;
+      };
+
+      const isElEnabled = (el: Element): boolean => {
+        if (el.hasAttribute('disabled')) return false;
+        if (el.getAttribute('aria-disabled') === 'true') return false;
+        return true;
+      };
+
+      const buildCssPath = (el: Element): string => {
+        const parts: string[] = [];
+        let cur: Element | null = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth < 6) {
+          let seg = cur.tagName.toLowerCase();
+          const parent: Element | null = cur.parentElement;
+          if (parent) {
+            const sameTag = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName);
+            if (sameTag.length > 1) {
+              seg += `:nth-of-type(${sameTag.indexOf(cur) + 1})`;
+            }
+          }
+          parts.unshift(seg);
+          cur = parent;
+          depth++;
+        }
+        return parts.join('>');
+      };
+
+      const classifyElementTypeAndRole = (el: Element): { elementType: string; role: string; isFormSubmit: boolean } => {
+        const tag = el.tagName.toLowerCase();
+        const typeAttr = (el.getAttribute('type') || '').toLowerCase();
+        const roleAttr = (el.getAttribute('role') || '').toLowerCase();
+        const hasPopup = (el.getAttribute('aria-haspopup') || '').toLowerCase();
+        const ariaExpanded = el.getAttribute('aria-expanded');
+
+        if (tag === 'iframe') {
+          return { elementType: 'custom_interactive', role: 'iframe', isFormSubmit: false };
+        }
+        if (tag === 'a') {
+          return { elementType: 'link', role: roleAttr || 'link', isFormSubmit: false };
+        }
+        if (tag === 'select') {
+          return { elementType: 'select', role: roleAttr || 'combobox', isFormSubmit: false };
+        }
+        if (tag === 'textarea') {
+          return { elementType: 'input', role: roleAttr || 'textbox', isFormSubmit: false };
+        }
+        if (tag === 'summary') {
+          return { elementType: 'accordion', role: roleAttr || 'button', isFormSubmit: false };
+        }
+        if (tag === 'input') {
+          if (typeAttr === 'password') return { elementType: 'password', role: roleAttr || 'textbox', isFormSubmit: false };
+          if (typeAttr === 'checkbox') return { elementType: 'checkbox', role: roleAttr || 'checkbox', isFormSubmit: false };
+          if (typeAttr === 'radio') return { elementType: 'radio', role: roleAttr || 'radio', isFormSubmit: false };
+          if (typeAttr === 'file') return { elementType: 'file_upload', role: roleAttr || 'button', isFormSubmit: false };
+          if (typeAttr === 'date' || typeAttr === 'datetime-local' || typeAttr === 'time') {
+            return { elementType: 'date_picker', role: roleAttr || 'textbox', isFormSubmit: false };
+          }
+          if (typeAttr === 'search') return { elementType: 'search', role: roleAttr || 'searchbox', isFormSubmit: false };
+          if (typeAttr === 'submit') return { elementType: 'button', role: roleAttr || 'button', isFormSubmit: true };
+          if (typeAttr === 'button' || typeAttr === 'reset') {
+            return { elementType: 'button', role: roleAttr || 'button', isFormSubmit: false };
+          }
+          return { elementType: 'input', role: roleAttr || 'textbox', isFormSubmit: false };
+        }
+        if (roleAttr === 'tab') {
+          return { elementType: 'tab', role: 'tab', isFormSubmit: false };
+        }
+        if (hasPopup === 'dialog' || el.hasAttribute('data-modal-trigger')) {
+          return { elementType: 'modal_trigger', role: roleAttr || 'button', isFormSubmit: false };
+        }
+        if (ariaExpanded !== null && !el.closest('nav') && (el.hasAttribute('aria-controls') || el.getAttribute('data-accordion') !== null || (getTestId(el) || '').toLowerCase().includes('accordion'))) {
+          return { elementType: 'accordion', role: roleAttr || 'button', isFormSubmit: false };
+        }
+        if (tag === 'button' || roleAttr === 'button' || roleAttr === 'menuitem') {
+          const isSubmit = tag === 'button' && typeAttr === 'submit';
+          return { elementType: 'button', role: roleAttr || 'button', isFormSubmit: isSubmit };
+        }
+        if (el.hasAttribute('data-tooltip') || (el.hasAttribute('aria-describedby') && el.getAttribute('tabindex') === '0')) {
+          return { elementType: 'tooltip_trigger', role: roleAttr || 'button', isFormSubmit: false };
+        }
+        if (roleAttr === 'checkbox' || roleAttr === 'switch') {
+          return { elementType: 'checkbox', role: roleAttr, isFormSubmit: false };
+        }
+        if (roleAttr === 'radio') {
+          return { elementType: 'radio', role: 'radio', isFormSubmit: false };
+        }
+        if (roleAttr === 'combobox' || roleAttr === 'listbox') {
+          return { elementType: 'select', role: roleAttr, isFormSubmit: false };
+        }
+        return { elementType: 'custom_interactive', role: roleAttr || 'generic', isFormSubmit: false };
+      };
+
+      const INTERACTIVE_SELECTOR = [
+        'a[href]',
+        'button',
+        'input:not([type="hidden"])',
+        'textarea',
+        'select',
+        'summary',
+        'iframe[src]',
+        '[role="button"]',
+        '[role="link"]',
+        '[role="tab"]',
+        '[role="menuitem"]',
+        '[role="checkbox"]',
+        '[role="radio"]',
+        '[role="combobox"]',
+        '[role="switch"]',
+        '[role="slider"]',
+        '[role="searchbox"]',
+        '[aria-expanded]',
+        '[aria-haspopup]',
+        '[data-tooltip][tabindex]',
+        '[tabindex="0"]',
+      ].join(',');
+
+      const candidates: Array<{
+        normalizedPath: string;
+        framePath: string;
+        shadowHostChain: string;
+        parentLandmark: string;
+        elementType: string;
+        role: string;
+        accessibleName: string;
+        domainKey?: string;
+        testId?: string;
+        idAttr?: string;
+        nameAttr?: string;
+        inputType?: string;
+        canonicalHref?: string;
+        hrefRaw?: string;
+        cssPath?: string;
+        isVisible: boolean;
+        isEnabled: boolean;
+        isFormSubmit: boolean;
+        insideForm: boolean;
+        formMethod: string;
+        ariaExpanded?: string;
+        hasPopup?: string;
+        tagName: string;
+        locatorStrategy: string;
+        locatorFallbacks: string[];
+      }> = [];
+
+      const linkUrls: string[] = [];
+      let approxBytes = 0;
+      let isPartial = false;
+      let partialReasonCode: 'PAGE_ELEMENTS_LIMIT' | 'DOM_SNAPSHOT_LIMIT' | null = null;
+      let partialReasonDetail: string | null = null;
+
+      const activeTabIds: string[] = [];
+      const openDialogNames: string[] = [];
+      const expandedAccordionIds: string[] = [];
+
+      for (const tab of document.querySelectorAll('[role="tab"][aria-selected="true"]')) {
+        activeTabIds.push(cleanText(tab.getAttribute('id') || tab.textContent, 64));
+      }
+      for (const dlg of document.querySelectorAll('[role="dialog"], dialog[open]')) {
+        if (isElVisible(dlg)) {
+          openDialogNames.push(cleanText(dlg.getAttribute('aria-label') || dlg.getAttribute('id') || 'dialog', 64));
+        }
+      }
+      for (const acc of document.querySelectorAll('[aria-expanded="true"]')) {
+        expandedAccordionIds.push(cleanText(acc.getAttribute('id') || getTestId(acc) || acc.textContent, 64));
+      }
+
+      const escapeLit = (v: string): string => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+      const walkRoot = (root: Document | ShadowRoot, shadowHostChain: string): void => {
+        if (isPartial) return;
+        const matched = root.querySelectorAll(INTERACTIVE_SELECTOR);
+        for (const el of matched) {
+          if (candidates.length >= maxEls) {
+            isPartial = true;
+            partialReasonCode = 'PAGE_ELEMENTS_LIMIT';
+            partialReasonDetail = `page exceeded maxElementsPerPage=${maxEls}`;
+            return;
+          }
+          if (approxBytes >= maxDomBytes) {
+            isPartial = true;
+            partialReasonCode = 'DOM_SNAPSHOT_LIMIT';
+            partialReasonDetail = `page DOM inspection payload exceeded maxDomSnapshotBytes=${maxDomBytes}`;
+            return;
+          }
+
+          const tag = el.tagName.toLowerCase();
+          // Skip purely decorative aria-hidden elements unless they are disabled/hidden test controls or form inputs.
+          if (el.getAttribute('aria-hidden') === 'true' && tag !== 'button' && tag !== 'input' && tag !== 'a' && !getTestId(el)) {
+            continue;
+          }
+
+          let framePath = 'main';
+          let hrefRaw = '';
+          if (tag === 'iframe') {
+            const src = (el.getAttribute('src') || '').trim();
+            hrefRaw = src;
+            try {
+              const u = new URL(src, window.location.href);
+              if (u.origin !== authOrigin) {
+                framePath = `cross-origin:${u.origin}`;
+              } else {
+                framePath = `iframe:${u.pathname}`;
+              }
+            } catch {
+              framePath = 'cross-origin:invalid';
+            }
+          } else if (tag === 'a') {
+            hrefRaw = (el.getAttribute('href') || '').trim();
+            if (hrefRaw) {
+              linkUrls.push(hrefRaw);
+            }
+          }
+
+          const { elementType, role, isFormSubmit } = classifyElementTypeAndRole(el);
+          const testId = cleanText(getTestId(el), 80);
+          const domainKey = cleanText(getDomainKey(el), 120);
+          const idAttr = cleanText(el.getAttribute('id'), 80);
+          const nameAttr = cleanText(el.getAttribute('name'), 80);
+          const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : undefined;
+          const labelTxt = getLabelFor(el, root);
+          const accessibleName = cleanText(
+            el.getAttribute('aria-label') ||
+              labelTxt ||
+              (tag === 'input' ? (el as HTMLInputElement).placeholder || (el as HTMLInputElement).value : el.textContent) ||
+              el.getAttribute('title'),
+            160,
+          );
+
+          const fallbacks: string[] = [];
+          if (testId) fallbacks.push(`[data-testid="${escapeLit(testId)}"]`);
+          if (role && accessibleName) fallbacks.push(`role=${role}[name="${escapeLit(accessibleName.slice(0, 80))}"]`);
+          if (nameAttr) fallbacks.push(`${tag}[name="${escapeLit(nameAttr)}"]`);
+          if (hrefRaw && tag === 'a') fallbacks.push(`a[href="${escapeLit(hrefRaw.slice(0, 140))}"]`);
+          const primaryLocator = fallbacks[0] || buildCssPath(el);
+
+          const parentForm = el.closest('form');
+          const rec = {
+            normalizedPath: normPath,
+            framePath,
+            shadowHostChain,
+            parentLandmark: getLandmark(el),
+            elementType,
+            role,
+            accessibleName,
+            ...(domainKey ? { domainKey } : {}),
+            ...(testId ? { testId } : {}),
+            ...(idAttr ? { idAttr } : {}),
+            ...(nameAttr ? { nameAttr } : {}),
+            ...(inputType ? { inputType } : {}),
+            ...(hrefRaw ? { hrefRaw, canonicalHref: hrefRaw } : {}),
+            cssPath: buildCssPath(el),
+            isVisible: isElVisible(el),
+            isEnabled: isElEnabled(el),
+            isFormSubmit,
+            insideForm: Boolean(parentForm),
+            formMethod: parentForm ? (parentForm.getAttribute('method') || 'GET').toUpperCase() : '',
+            ...(el.getAttribute('aria-expanded') !== null ? { ariaExpanded: el.getAttribute('aria-expanded') || '' } : {}),
+            ...(el.getAttribute('aria-haspopup') !== null ? { hasPopup: el.getAttribute('aria-haspopup') || '' } : {}),
+            tagName: tag,
+            locatorStrategy: primaryLocator,
+            locatorFallbacks: fallbacks.slice(1, 5),
+          };
+          approxBytes += JSON.stringify(rec).length;
+          candidates.push(rec);
+        }
+
+        // Recurse into open Shadow DOM hosts within this root.
+        for (const host of root.querySelectorAll('*')) {
+          if (host.shadowRoot) {
+            const hostLabel = cleanText(host.getAttribute('data-testid') || host.getAttribute('id') || host.tagName.toLowerCase(), 64);
+            const nextChain = shadowHostChain ? `${shadowHostChain}>>${hostLabel}` : hostLabel;
+            walkRoot(host.shadowRoot, nextChain);
+            if (isPartial) return;
+          }
+        }
+      };
+
+      walkRoot(document, '');
+
+      const hasCaptcha = Boolean(
+        document.querySelector(
+          '[data-captcha-provider], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], [data-testid="captcha-challenge"], [data-testid="mock-captcha"], [data-testid="captcha-blocked"]',
+        ),
+      );
+      const bodyLower = cleanText(document.body?.innerText || '', 3000).toLowerCase();
+      const hasOtpWall =
+        bodyLower.includes('enter verification code') ||
+        bodyLower.includes('one-time password') ||
+        Boolean(document.querySelector('input[autocomplete="one-time-code"]'));
+
+      return {
+        title: cleanText(document.title, 250),
+        candidates,
+        linkUrls,
+        activeTabIds,
+        openDialogNames,
+        expandedAccordionIds,
+        hasCaptcha,
+        hasOtpWall,
+        isPartial,
+        partialReasonCode,
+        partialReasonDetail,
+        approxBytes,
+      };
+    },
+    {
+      normPath: normalizedPath,
+      authOrigin: authorizedOrigin,
+      maxEls: maxElementsPerPage,
+      maxDomBytes: maxDomSnapshotBytes,
+    },
+  );
+
+  // Extract Accessibility Tree candidates using Playwright 1.65.2 structured ariaSnapshotJSON().
+  const axCandidates: ElementIdentityCandidate[] = [];
+  let axBytesEstimate = 0;
+  let isPartial = domResult.isPartial;
+  let partialReasonCode: PagePartialReasonCode | null = domResult.partialReasonCode;
+  let partialReasonDetail: string | null = domResult.partialReasonDetail;
+
+  try {
+    if (typeof (page as unknown as { ariaSnapshotJSON?: unknown }).ariaSnapshotJSON === 'function') {
+      const snap = await page.ariaSnapshotJSON({ mode: 'default' });
+      const rawJson = JSON.stringify(snap ?? {});
+      axBytesEstimate = Buffer.byteLength(rawJson, 'utf8');
+      if (axBytesEstimate > maxAxTreeBytes) {
+        isPartial = true;
+        if (!partialReasonCode) {
+          partialReasonCode = 'AX_TREE_LIMIT';
+          partialReasonDetail = `accessibility tree (${axBytesEstimate} bytes) exceeded maxAxTreeBytes=${maxAxTreeBytes}`;
+        }
+      } else {
+        walkAriaSnapshotNode(snap, normalizedPath, axCandidates, maxElementsPerPage, 'document', 'main');
+      }
+    }
+  } catch {
+    // Non-fatal: DOM candidates remain intact if AX snapshot API is unavailable or times out.
+  }
+
+  const domCandidates: ElementIdentityCandidate[] = domResult.candidates.map((c) => ({
+    ...c,
+    accessibleName: redactor.redact(c.accessibleName, 160),
+    discoverySource: 'dom' as const,
+  }));
+
+  // Suppress unused variable warning for canonicalUrl if needed by future extensions.
+  void canonicalUrl;
+
+  return {
+    title: redactor.redact(domResult.title, 250),
+    domCandidates,
+    axCandidates: axCandidates.map((c) => ({
+      ...c,
+      accessibleName: redactor.redact(c.accessibleName, 160),
+    })),
+    discoveredLinkUrls: domResult.linkUrls,
+    activeTabIds: domResult.activeTabIds,
+    openDialogNames: domResult.openDialogNames,
+    expandedAccordionIds: domResult.expandedAccordionIds,
+    hasCaptcha: domResult.hasCaptcha,
+    hasOtpWall: domResult.hasOtpWall,
+    isPartial,
+    partialReasonCode,
+    partialReasonDetail,
+    domBytesEstimate: domResult.approxBytes,
+    axBytesEstimate,
   };
 }

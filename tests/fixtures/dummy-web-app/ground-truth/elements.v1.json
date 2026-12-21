@@ -1,0 +1,32 @@
+{
+  "schema_version": "ground_truth_elements.v1",
+  "target": "dummy-web-app",
+  "description": "Deterministic ground-truth manifest for E6-T02b comprehensive discovery evaluation. Does NOT claim discovery recall until the engine is implemented and tested against it.",
+  "expected_elements": [
+    { "id": "home-register-link", "route": "/", "state": "default", "element_type": "link", "anchor": "a[href='/register']", "anchor_source": "canonical_href", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "home-login-link", "route": "/", "state": "default", "element_type": "link", "anchor": "a[href='/login']", "anchor_source": "canonical_href", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "login-email", "route": "/login", "state": "default", "element_type": "input", "anchor": "input[name='email']", "anchor_source": "form_name", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "login-password", "route": "/login", "state": "default", "element_type": "password", "anchor": "input[name='password']", "anchor_source": "form_name", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "login-submit", "route": "/login", "state": "default", "element_type": "button", "anchor": "button[type='submit']", "anchor_source": "accessible_name", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "register-form-submit", "route": "/register", "state": "default", "element_type": "button", "anchor": "register-submit", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "feedback-select-category", "route": "/feedback", "state": "default", "element_type": "select", "anchor": "select[name='category']", "anchor_source": "form_name", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "feedback-checkbox-consent", "route": "/feedback", "state": "default", "element_type": "checkbox", "anchor": "input[type='checkbox'][name='consent']", "anchor_source": "form_name", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "ui-modal-trigger", "route": "/dashboard", "state": "default", "element_type": "modal_trigger", "anchor": "open-info-modal", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "ui-accordion-toggle", "route": "/dashboard", "state": "default", "element_type": "accordion", "anchor": "faq-accordion-1", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "list-item-alpha", "route": "/dashboard", "state": "list_default", "element_type": "button", "anchor": "data-item-id=alpha", "anchor_source": "domain_key", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": true },
+    { "id": "list-item-beta", "route": "/dashboard", "state": "list_default", "element_type": "button", "anchor": "data-item-id=beta", "anchor_source": "domain_key", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "dup-action-0", "route": "/dashboard", "state": "duplicate_anchors", "element_type": "button", "anchor": "Action#0", "anchor_source": "structural_fallback", "identity_confidence": "AMBIGUOUS", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "dup-action-1", "route": "/dashboard", "state": "duplicate_anchors", "element_type": "button", "anchor": "Action#1", "anchor_source": "structural_fallback", "identity_confidence": "AMBIGUOUS", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "shadow-dom-button", "route": "/profile", "state": "shadow_host", "element_type": "button", "anchor": "shadow:profile-card::save", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "critical": false },
+    { "id": "cross-origin-iframe", "route": "/profile", "state": "default", "element_type": "custom_interactive", "anchor": "iframe[src='https://external.example/embed']", "anchor_source": "canonical_href", "identity_confidence": "STABLE", "scope_status": "OUT_OF_SCOPE", "out_of_scope_reason_code": "CROSS_ORIGIN_IFRAME", "critical": false },
+    { "id": "disabled-submit", "route": "/checkout", "state": "default", "element_type": "button", "anchor": "checkout-disabled-btn", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "expected_disposition": "SKIPPED_WITH_REASON", "expected_reason_code": "ELEMENT_DISABLED", "critical": false },
+    { "id": "hidden-debug-btn", "route": "/checkout", "state": "default", "element_type": "button", "anchor": "checkout-hidden-btn", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "expected_disposition": "SKIPPED_WITH_REASON", "expected_reason_code": "ELEMENT_HIDDEN", "critical": false },
+    { "id": "captcha-barrier", "route": "/captcha-gate", "state": "default", "element_type": "button", "anchor": "captcha-submit", "anchor_source": "test_id", "identity_confidence": "STABLE", "scope_status": "IN_SCOPE", "expected_disposition": "BLOCKED", "expected_reason_code": "CAPTCHA_BARRIER", "critical": true },
+    { "id": "external-oos-link", "route": "/", "state": "default", "element_type": "link", "anchor": "a[href='https://external.example/docs']", "anchor_source": "canonical_href", "identity_confidence": "STABLE", "scope_status": "OUT_OF_SCOPE", "out_of_scope_reason_code": "HOST_NOT_ALLOWED", "critical": false }
+  ],
+  "must_not_capture": [
+    { "id": "static-hero-paragraph", "route": "/", "reason": "non-interactive static text" },
+    { "id": "decorative-aria-hidden-icon", "route": "/", "reason": "aria-hidden=true decorative icon" },
+    { "id": "footer-copyright-div", "route": "/", "reason": "non-interactive layout container" }
+  ]
+}

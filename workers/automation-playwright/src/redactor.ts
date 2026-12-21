@@ -1,3 +1,6 @@
+export const MAX_REDACT_INPUT_BYTES = 2 * 1024 * 1024;
+export const REDACTED_OVERSIZED_MARKER = '[REDACTED_OVERSIZED_INPUT]';
+
 const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
   // Multi-line PEM private keys (must run before generic line patterns).
   [
@@ -27,11 +30,8 @@ const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
     /\b(bearer|basic|digest)(\s+|(?:\+|%20))[A-Za-z0-9._~+/=-]{6,}/gi,
     '$1$2[REDACTED]',
   ],
-  // URL & Database connection string userinfo (postgres://, mysql://, mongodb://, redis://, http(s)://, etc.).
-  [
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@"'<>:]+:[^\s/@"'<>]+@)/g,
-    '$1[REDACTED]@',
-  ],
+  // NOTE: URL & Database connection string userinfo redaction runs in redactUrlUserinfo()
+  // below using a strictly O(n) single-pass scanner to eliminate O(n^2) ReDoS backtracking.
   // Sensitive query parameters inside URLs.
   [
     /([?&](?:token|api_key|apikey|api-key|password|passwd|pwd|passphrase|sslpassword|secret|client_secret|access_token|refresh_token|id_token|auth_token|session_id|sessionid|csrf_token|xsrf_token|oauth_token|oauth_verifier|x-amz-signature|x_amz_signature|x-amz-security-token|x_amz_security_token|x-amz-credential|x_amz_credential|awsaccesskeyid|signature|sig|code|auth|key|secret_key|access_key)=)([^&#\s"'<>]+)/gi,
@@ -53,6 +53,118 @@ const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
     '[REDACTED]',
   ],
 ];
+
+function isSchemeChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2b || // +
+    code === 0x2d || // -
+    code === 0x2e // .
+  );
+}
+
+function isSchemeStartChar(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUserinfoTerminator(code: number): boolean {
+  // whitespace, '/', '"', "'", '<', '>'
+  return (
+    code <= 0x20 ||
+    code === 0x2f ||
+    code === 0x22 ||
+    code === 0x27 ||
+    code === 0x3c ||
+    code === 0x3e ||
+    code === 0x7f ||
+    (code >= 0x80 && /\s/.test(String.fromCharCode(code)))
+  );
+}
+
+/**
+ * Strictly O(n) replacement for URL userinfo redaction:
+ *   <scheme>://<user>:<pass>@... -> <scheme>://[REDACTED]@...
+ * Preserves full RFC 3986 scheme coverage without regex backtracking on long unbroken tokens.
+ */
+function redactUrlUserinfo(input: string): string {
+  if (!input.includes('://')) {
+    return input;
+  }
+  const len = input.length;
+  let searchFrom = 0;
+  let emitFrom = 0;
+  let result = '';
+
+  while (searchFrom < len) {
+    const idx = input.indexOf('://', searchFrom);
+    if (idx === -1) {
+      break;
+    }
+
+    // Walk backward only up to emitFrom so each character is scanned at most once.
+    let schemeStart = idx;
+    while (schemeStart > emitFrom && isSchemeChar(input.charCodeAt(schemeStart - 1))) {
+      schemeStart--;
+    }
+    while (schemeStart < idx && !isSchemeStartChar(input.charCodeAt(schemeStart))) {
+      schemeStart++;
+    }
+
+    const afterScheme = idx + 3;
+    if (schemeStart < idx) {
+      let colonIdx = -1;
+      let j = afterScheme;
+      while (j < len) {
+        const ch = input.charCodeAt(j);
+        if (ch === 0x40) {
+          // '@'
+          break;
+        }
+        if (isUserinfoTerminator(ch)) {
+          j = -1;
+          break;
+        }
+        if (ch === 0x3a && colonIdx === -1) {
+          // ':'
+          colonIdx = j;
+        }
+        j++;
+      }
+
+      if (j !== -1 && j < len && colonIdx > afterScheme && j > colonIdx + 1) {
+        result += input.slice(emitFrom, afterScheme) + '[REDACTED]@';
+        emitFrom = j + 1;
+        searchFrom = j + 1;
+        continue;
+      }
+      // Advance past the scanned userinfo segment if it terminated cleanly before '@'.
+      searchFrom = j > afterScheme ? j + 1 : afterScheme;
+      continue;
+    }
+
+    searchFrom = afterScheme;
+  }
+
+  if (emitFrom === 0) {
+    return input;
+  }
+  return result + input.slice(emitFrom);
+}
+
+function truncateUtf16Safe(value: string, maxLength: number): string {
+  if (maxLength <= 0 || value.length <= maxLength) {
+    return value;
+  }
+  let end = maxLength;
+  const lastCode = value.charCodeAt(end - 1);
+  // Avoid splitting a UTF-16 surrogate pair so output remains valid UTF-8.
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
 
 function collectStrings(value: unknown, out: Set<string>, depth = 0): void {
   if (depth > 8 || value == null) {
@@ -103,6 +215,11 @@ export class SecretRedactor {
     if (!input) {
       return '';
     }
+    // Fail-closed guard against extreme oversized inputs so redaction can never be bypassed or DoS the worker.
+    if (input.length > MAX_REDACT_INPUT_BYTES || Buffer.byteLength(input, 'utf8') > MAX_REDACT_INPUT_BYTES) {
+      return REDACTED_OVERSIZED_MARKER;
+    }
+
     let cleaned = input.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim();
 
     for (const literal of this.literals) {
@@ -111,13 +228,18 @@ export class SecretRedactor {
       }
     }
 
-    for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
+    const hasPemMarker = cleaned.includes('-----BEGIN ');
+    for (let i = 0; i < CREDENTIAL_PATTERNS.length; i++) {
+      if (i < 2 && !hasPemMarker) {
+        continue;
+      }
+      if (i === 6) {
+        cleaned = redactUrlUserinfo(cleaned);
+      }
+      const [pattern, replacement] = CREDENTIAL_PATTERNS[i];
       cleaned = cleaned.replace(pattern, replacement);
     }
 
-    if (maxLength > 0 && cleaned.length > maxLength) {
-      return cleaned.slice(0, maxLength);
-    }
-    return cleaned;
+    return truncateUtf16Safe(cleaned, maxLength);
   }
 }
