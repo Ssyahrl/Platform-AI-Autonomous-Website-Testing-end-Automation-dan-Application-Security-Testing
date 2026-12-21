@@ -1,0 +1,38 @@
+services:
+  egress-proxy:
+    image: sentriq/egress-proxy:0.1.0
+    container_name: sentriq-egress-proxy
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SENTRIQ_EGRESS_LISTEN_ADDR: 172.28.0.2:3128
+      SENTRIQ_EGRESS_ADMIN_SOCKET: /run/sentriq/proxy/admin.sock
+      SENTRIQ_EGRESS_CONTACT_SOCKET: /run/sentriq/proxy/contact.sock
+      SENTRIQ_EGRESS_ADMIN_TOKEN: ${SENTRIQ_EGRESS_ADMIN_TOKEN:?SENTRIQ_EGRESS_ADMIN_TOKEN must be set}
+      SENTRIQ_EGRESS_HMAC_SECRET: ${SENTRIQ_EGRESS_HMAC_SECRET:?SENTRIQ_EGRESS_HMAC_SECRET must be set}
+      SENTRIQ_LAB_SUBNET_CIDR: 172.29.0.0/24
+      SENTRIQ_WORKER_SUBNET_CIDR: 172.28.0.0/24
+      SENTRIQ_EGRESS_EXTERNAL_SUBNET_CIDR: 172.30.0.0/24
+    volumes:
+      - sentriq_proxy_sockets:/run/sentriq/proxy
+    networks:
+      sentriq-worker-internal:
+        ipv4_address: 172.28.0.2
+      sentriq-lab-targets: {}
+      sentriq-egress-external: {}
+
+volumes:
+  sentriq_proxy_sockets:
+    name: sentriq_proxy_sockets
+
+networks:
+  sentriq-worker-internal:
+    external: true
+  sentriq-lab-targets:
+    external: true
+  sentriq-egress-external:
+    external: true

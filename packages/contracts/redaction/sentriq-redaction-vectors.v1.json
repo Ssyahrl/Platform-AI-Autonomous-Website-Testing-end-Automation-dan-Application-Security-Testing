@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "description": "SENTRIQ shared synthetic secret-redaction contract vectors for cross-language Go and TypeScript verification. Contains zero real credentials.",
+  "placeholder": "[REDACTED]",
+  "pem_placeholder": "[REDACTED_PRIVATE_KEY]",
+  "jwt_placeholder": "[REDACTED]",
+  "vectors": [
+    {
+      "id": "header-authorization-bearer",
+      "input": "Authorization: Bearer synth_bearer_token_abc123456",
+      "forbidden": ["synth_bearer_token_abc123456"]
+    },
+    {
+      "id": "header-proxy-authorization-basic",
+      "input": "Proxy-Authorization: Basic c3ludGhfdXNlcjpzeW50aF9wYXNz",
+      "forbidden": ["c3ludGhfdXNlcjpzeW50aF9wYXNz"]
+    },
+    {
+      "id": "header-mixed-case-cookie",
+      "input": "cOoKiE: session_id=synth_cookie_val_9988; theme=dark",
+      "forbidden": ["synth_cookie_val_9988"]
+    },
+    {
+      "id": "header-set-cookie",
+      "input": "Set-Cookie: sid=synth_setcookie_7766; HttpOnly; Secure",
+      "forbidden": ["synth_setcookie_7766"]
+    },
+    {
+      "id": "header-x-api-key",
+      "input": "X-API-Key: synth_apikey_header_554433",
+      "forbidden": ["synth_apikey_header_554433"]
+    },
+    {
+      "id": "header-x-xsrf-token",
+      "input": "X-XSRF-Token: synth_xsrf_header_221100",
+      "forbidden": ["synth_xsrf_header_221100"]
+    },
+    {
+      "id": "header-x-amz-security-token",
+      "input": "X-Amz-Security-Token: synth_amz_sec_tok_112233",
+      "forbidden": ["synth_amz_sec_tok_112233"]
+    },
+    {
+      "id": "jwt-token",
+      "input": "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aC11c2VyLTEifQ.synthSigPart99999",
+      "forbidden": ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "synthSigPart99999"]
+    },
+    {
+      "id": "aws-access-key-akia",
+      "input": "aws_key=AKIAIOSFODNN7EXAMPLE",
+      "forbidden": ["AKIAIOSFODNN7EXAMPLE"]
+    },
+    {
+      "id": "aws-sts-key-asia",
+      "input": "temp_key=ASIAIOSFODNN7EXAMPLE",
+      "forbidden": ["ASIAIOSFODNN7EXAMPLE"]
+    },
+    {
+      "id": "provider-tokens-synthetic",
+      "input": "a=nvapi-synth1234567890abcd b=sk-ant-synth1234567890 c=glpat-synth1234567890 d=xoxb-synth-1234567890",
+      "forbidden": ["nvapi-synth1234567890abcd", "sk-ant-synth1234567890", "glpat-synth1234567890", "xoxb-synth-1234567890"]
+    },
+    {
+      "id": "pem-private-key-multiline",
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA_SYNTH_KEY_MATERIAL_LINE1\nMIIEowIBAAKCAQEA_SYNTH_KEY_MATERIAL_LINE2\n-----END RSA PRIVATE KEY-----",
+      "forbidden": ["SYNTH_KEY_MATERIAL_LINE1", "SYNTH_KEY_MATERIAL_LINE2"]
+    },
+    {
+      "id": "database-url-postgres",
+      "input": "DSN=postgres://synth_db_user:synth_db_pass_42@db.internal:5432/sentriq?sslmode=disable&sslpassword=synth_ssl_pw",
+      "forbidden": ["synth_db_pass_42", "synth_ssl_pw"]
+    },
+    {
+      "id": "query-param-secrets",
+      "input": "GET https://target.example/cb?token=synth_qtok_1&api_key=synth_qkey_2&password=synth_qpw_3&oauth_token=synth_oauth_4&ok=1",
+      "forbidden": ["synth_qtok_1", "synth_qkey_2", "synth_qpw_3", "synth_oauth_4"]
+    },
+    {
+      "id": "form-urlencoded-secret",
+      "input": "username=qa_demo&password=synth_form_pw_88&note=Bearer+synth_form_bearer_99",
+      "forbidden": ["synth_form_pw_88", "synth_form_bearer_99"]
+    }
+  ]
+}

@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/canonical-execution-plan.v1.schema.json",
+  "title": "SENTRIQ Canonical Execution Plan Snapshot (v1.2 Static / v1.3 Autonomous)",
+  "description": "Deterministic object serialized with RFC 8785 JSON Canonicalization Scheme (JCS) and hashed with SHA-256 to produce test_plans.plan_hash and approvals.plan_hash. Schema 1.2 governs static execution without autonomous_envelope; schema 1.3 binds immutable autonomous_envelope bounds per ADR-016.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "target", "scope", "plan"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.2", "1.3"]
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "target_type",
+        "canonical_url",
+        "default_branch",
+        "is_private_lab",
+        "private_lab_endpoints",
+        "authorization_status",
+        "has_auth_config"
+      ],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "target_type": { "type": "string", "enum": ["web_url", "github_repo"] },
+        "canonical_url": { "type": "string", "minLength": 1 },
+        "default_branch": { "type": ["string", "null"] },
+        "is_private_lab": { "type": "boolean" },
+        "private_lab_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "ip", "port"],
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "ip": { "type": "string", "format": "ipv4" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            }
+          }
+        },
+        "authorization_status": {
+          "type": "string",
+          "enum": ["declared_authorized", "pending_verification", "revoked"]
+        },
+        "has_auth_config": { "type": "boolean" }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_hosts",
+        "include_paths",
+        "exclude_paths",
+        "allowed_methods",
+        "allow_active_scan",
+        "max_requests_per_sec",
+        "max_crawl_depth",
+        "repo_max_size_mb",
+        "repo_max_extracted_mb",
+        "repo_max_file_count",
+        "repo_max_single_file_kb",
+        "repo_exclude_globs",
+        "privacy_level",
+        "allow_auto_register",
+        "consent_policy"
+      ],
+      "properties": {
+        "allowed_hosts": { "type": "array", "items": { "type": "string" } },
+        "include_paths": { "type": "array", "items": { "type": "string" } },
+        "exclude_paths": { "type": "array", "items": { "type": "string" } },
+        "allowed_methods": { "type": "array", "items": { "type": "string" } },
+        "allow_active_scan": { "type": "boolean" },
+        "max_requests_per_sec": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "max_crawl_depth": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "repo_max_size_mb": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "repo_max_extracted_mb": { "type": "integer", "minimum": 1, "maximum": 250 },
+        "repo_max_file_count": { "type": "integer", "minimum": 1, "maximum": 15000 },
+        "repo_max_single_file_kb": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "repo_exclude_globs": { "type": "array", "items": { "type": "string" } },
+        "privacy_level": { "type": "string", "enum": ["standard", "confidential"] },
+        "allow_auto_register": { "type": "boolean" },
+        "consent_policy": { "type": "string", "enum": ["reject_all", "explicit_required_only"] }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "module", "scan_mode", "tools", "parameters", "test_cases_digest"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "module": { "type": "string", "enum": ["exploration", "automation", "security", "source_audit"] },
+        "scan_mode": {
+          "type": "string",
+          "enum": [
+            "exploration",
+            "functional",
+            "auto_registration",
+            "passive",
+            "active",
+            "static_ai",
+            "autonomous_discovery",
+            "autonomous_testing",
+            "autonomous_hybrid"
+          ]
+        },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "parameters": { "type": "object", "additionalProperties": true },
+        "test_cases_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "autonomous_envelope": { "$ref": "#/$defs/AutonomousEnvelope" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": { "const": "1.2" }
+        }
+      },
+      "then": {
+        "properties": {
+          "plan": {
+            "not": {
+              "required": ["autonomous_envelope"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": { "const": "1.3" }
+        }
+      },
+      "then": {
+        "properties": {
+          "plan": {
+            "required": ["autonomous_envelope"]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "AutonomousEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "allowed_hosts",
+        "include_paths",
+        "exclude_paths",
+        "allowed_methods",
+        "mutation_policy",
+        "max_pages",
+        "max_reasoning_steps",
+        "max_replans",
+        "repeat_state_limit",
+        "authorized_account_ids"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["autonomous_discovery", "autonomous_testing", "autonomous_hybrid"]
+        },
+        "allowed_hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "include_paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_methods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+          }
+        },
+        "mutation_policy": {
+          "type": "string",
+          "enum": ["read_only", "form_test_bounded"]
+        },
+        "max_pages": { "type": "integer", "minimum": 1 },
+        "max_reasoning_steps": { "type": "integer", "minimum": 1 },
+        "max_replans": { "type": "integer", "minimum": 0 },
+        "repeat_state_limit": { "type": "integer", "minimum": 1 },
+        "authorized_account_ids": {
+          "type": "array",
+          "items": { "type": "string", "format": "uuid" }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.2",
+      "project_id": "11111111-1111-4111-8111-111111111111",
+      "target": {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "target_type": "web_url",
+        "canonical_url": "https://staging.example.test",
+        "default_branch": null,
+        "is_private_lab": false,
+        "private_lab_endpoints": [],
+        "authorization_status": "declared_authorized",
+        "has_auth_config": false
+      },
+      "scope": {
+        "allowed_hosts": ["staging.example.test"],
+        "include_paths": ["/api/*"],
+        "exclude_paths": ["/logout"],
+        "allowed_methods": ["GET", "POST"],
+        "allow_active_scan": false,
+        "max_requests_per_sec": 10,
+        "max_crawl_depth": 3,
+        "repo_max_size_mb": 100,
+        "repo_max_extracted_mb": 250,
+        "repo_max_file_count": 15000,
+        "repo_max_single_file_kb": 2048,
+        "repo_exclude_globs": ["node_modules/**", ".git/**"],
+        "privacy_level": "standard",
+        "allow_auto_register": false,
+        "consent_policy": "reject_all"
+      },
+      "plan": {
+        "id": "44444444-4444-4444-8444-444444444444",
+        "version": 1,
+        "module": "automation",
+        "scan_mode": "functional",
+        "tools": ["playwright"],
+        "parameters": { "timeout_seconds": 600 },
+        "test_cases_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "schema_version": "1.3",
+      "project_id": "11111111-1111-4111-8111-111111111111",
+      "target": {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "target_type": "web_url",
+        "canonical_url": "https://staging.example.test",
+        "default_branch": null,
+        "is_private_lab": false,
+        "private_lab_endpoints": [],
+        "authorization_status": "declared_authorized",
+        "has_auth_config": false
+      },
+      "scope": {
+        "allowed_hosts": ["staging.example.test"],
+        "include_paths": ["/*"],
+        "exclude_paths": ["/logout"],
+        "allowed_methods": ["GET", "POST"],
+        "allow_active_scan": false,
+        "max_requests_per_sec": 10,
+        "max_crawl_depth": 5,
+        "repo_max_size_mb": 100,
+        "repo_max_extracted_mb": 250,
+        "repo_max_file_count": 15000,
+        "repo_max_single_file_kb": 2048,
+        "repo_exclude_globs": ["node_modules/**", ".git/**"],
+        "privacy_level": "standard",
+        "allow_auto_register": false,
+        "consent_policy": "reject_all"
+      },
+      "plan": {
+        "id": "55555555-5555-4555-8555-555555555555",
+        "version": 1,
+        "module": "automation",
+        "scan_mode": "functional",
+        "tools": ["playwright"],
+        "parameters": { "timeout_seconds": 600 },
+        "test_cases_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "autonomous_envelope": {
+          "mode": "autonomous_hybrid",
+          "allowed_hosts": ["staging.example.test"],
+          "include_paths": ["/*"],
+          "exclude_paths": ["/logout"],
+          "allowed_methods": ["GET", "POST"],
+          "mutation_policy": "form_test_bounded",
+          "max_pages": 50,
+          "max_reasoning_steps": 60,
+          "max_replans": 5,
+          "repeat_state_limit": 3,
+          "authorized_account_ids": []
+        }
+      }
+    }
+  ]
+}

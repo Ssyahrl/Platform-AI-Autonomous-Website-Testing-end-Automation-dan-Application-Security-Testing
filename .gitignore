@@ -1,0 +1,42 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+secrets/
+
+# Go Build & Test Artifacts
+bin/
+*.exe
+*.test
+*.out
+coverage.out
+coverage/
+
+# Node / Frontend / Workers
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+workers/**/dist/
+workers/**/dist-test/
+dist-test/
+
+# Runtime Data, Dumps & Evidence (root-anchored so apps/api/internal/evidence/ is tracked!)
+/evidence/
+/jobs/
+/tmp/
+*.dump
+*.sql.gz
+*.bak
+*.sqlite
+*.sqlite3
+*.log
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

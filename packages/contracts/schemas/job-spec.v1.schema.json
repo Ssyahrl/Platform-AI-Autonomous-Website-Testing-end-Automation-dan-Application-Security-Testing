@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/job-spec.v1.schema.json",
+  "title": "SENTRIQ Worker Job Specification (v1)",
+  "description": "Read-only input contract mounted at /work/spec.json for isolated ephemeral Docker workers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution_id",
+    "plan_hash",
+    "worker_type",
+    "target",
+    "scope",
+    "timeout_seconds",
+    "parameters"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "plan_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Verified SHA-256 of RFC 8785 canonical execution plan bound to Approved record."
+    },
+    "worker_type": {
+      "type": "string",
+      "enum": ["playwright", "zap", "nuclei", "source_audit", "pdf_renderer"]
+    },
+    "attempt_number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "worker_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "module": {
+      "type": "string",
+      "enum": ["exploration", "automation", "security", "source_audit"]
+    },
+    "heartbeat_interval_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxy_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proxy_token_file": {
+          "type": "string",
+          "pattern": "^/work/secrets/[a-zA-Z0-9._-]+$"
+        },
+        "heartbeat_path": {
+          "type": "string",
+          "pattern": "^/work/out/[a-zA-Z0-9._/-]+$"
+        },
+        "result_path": {
+          "type": "string",
+          "pattern": "^/work/out/[a-zA-Z0-9._/-]+$"
+        },
+        "output_dir": {
+          "type": "string",
+          "const": "/work/out"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "is_private_lab": {
+          "type": "boolean",
+          "default": false
+        },
+        "private_lab_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "ip", "port"],
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "ip": { "type": "string", "format": "ipv4" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            }
+          },
+          "default": []
+        },
+        "auth_secret_file": {
+          "type": "string",
+          "pattern": "^/work/secrets/[a-zA-Z0-9._-]+$"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_hosts", "include_paths", "exclude_paths", "allowed_methods"],
+      "properties": {
+        "allowed_hosts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "include_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "exclude_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+          }
+        },
+        "allow_active_scan": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_requests_per_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "max_crawl_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "repo_limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_archive_mb",
+            "max_extracted_mb",
+            "max_file_count",
+            "max_single_file_kb",
+            "exclude_globs"
+          ],
+          "properties": {
+            "max_archive_mb": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "max_extracted_mb": { "type": "integer", "minimum": 1, "maximum": 250 },
+            "max_file_count": { "type": "integer", "minimum": 1, "maximum": 15000 },
+            "max_single_file_kb": { "type": "integer", "minimum": 1, "maximum": 2048 },
+            "exclude_globs": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 3600
+    },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "title", "category", "steps"],
+        "properties": {
+          "test_case_id": { "type": "string", "format": "uuid" },
+          "code": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "objective": { "type": "string" },
+          "preconditions": { "type": "string" },
+          "expected_result": { "type": "string" },
+          "assertions": {
+            "type": "array",
+            "items": {
+              "type": ["object", "string"]
+            }
+          },
+          "classification": { "type": "string", "enum": ["Positive", "Negative", "Boundary"] },
+          "test_data": { "type": "object", "additionalProperties": true },
+          "category": { "type": "string", "enum": ["ui", "navigation", "form", "validation", "api", "security_check"] },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["action", "target", "expected"],
+              "properties": {
+                "step_index": { "type": "integer", "minimum": 1 },
+                "action": { "type": "string", "minLength": 1 },
+                "target": { "type": "string" },
+                "value": { "type": ["string", "number", "boolean"] },
+                "value_ref": { "type": "string" },
+                "expected": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.0",
+      "execution_id": "55555555-5555-4555-8555-555555555555",
+      "plan_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "worker_type": "playwright",
+      "target": {
+        "url": "http://dummy-shop.lab:3000",
+        "is_private_lab": true,
+        "private_lab_endpoints": [
+          { "host": "dummy-shop.lab", "ip": "172.29.0.10", "port": 3000 }
+        ]
+      },
+      "scope": {
+        "allowed_hosts": ["dummy-shop.lab:3000"],
+        "include_paths": ["/*"],
+        "exclude_paths": ["/logout"],
+        "allowed_methods": ["GET", "POST"]
+      },
+      "timeout_seconds": 600,
+      "parameters": { "record_video": true, "viewport": "1280x720" },
+      "scenarios": [
+        {
+          "code": "SCN-001",
+          "title": "Valid Login",
+          "category": "form",
+          "steps": [
+            { "action": "goto", "target": "/login", "expected": "Login form visible" }
+          ]
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "execution_id": "66666666-6666-4666-8666-666666666666",
+      "plan_hash": "a3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "worker_type": "playwright",
+      "attempt_number": 1,
+      "worker_id": "pw-runner-01",
+      "module": "automation",
+      "heartbeat_interval_seconds": 10,
+      "runtime": {
+        "proxy_url": "http://sentriq-egress-proxy:3128",
+        "proxy_token_file": "/work/secrets/proxy.token",
+        "heartbeat_path": "/work/out/heartbeat.json",
+        "result_path": "/work/out/result.json",
+        "output_dir": "/work/out"
+      },
+      "target": {
+        "url": "http://dummy-shop.lab:3000",
+        "is_private_lab": true,
+        "private_lab_endpoints": [
+          { "host": "dummy-shop.lab", "ip": "172.29.0.10", "port": 3000 }
+        ],
+        "auth_secret_file": "/work/secrets/target_account.json"
+      },
+      "scope": {
+        "allowed_hosts": ["dummy-shop.lab:3000"],
+        "include_paths": ["/*"],
+        "exclude_paths": ["/logout"],
+        "allowed_methods": ["GET", "POST"]
+      },
+      "timeout_seconds": 600,
+      "parameters": { "record_video": true, "viewport": "1280x720" },
+      "scenarios": [
+        {
+          "test_case_id": "77777777-7777-4777-8777-777777777777",
+          "code": "TC-001",
+          "title": "Valid Login",
+          "objective": "Verify valid credentials authenticate and redirect to dashboard",
+          "preconditions": "Target account active",
+          "expected_result": "User session established on /dashboard",
+          "assertions": [{ "type": "url_contains", "value": "/dashboard" }],
+          "category": "form",
+          "steps": [
+            { "step_index": 1, "action": "goto", "target": "/login", "expected": "Login form visible" },
+            { "step_index": 2, "action": "fill", "target": "#email", "value_ref": "account.username", "expected": "Email populated" }
+          ]
+        }
+      ]
+    }
+  ]
+}

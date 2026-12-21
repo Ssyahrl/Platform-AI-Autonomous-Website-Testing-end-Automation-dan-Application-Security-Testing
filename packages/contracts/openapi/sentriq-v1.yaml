@@ -1,0 +1,5036 @@
+openapi: 3.1.0
+info:
+  title: SENTRIQ Control Plane API
+  version: 1.0.0
+  description: |
+    REST API and SSE contract for SENTRIQ (AI-Powered Quality Assurance and Application Security Testing Platform).
+    Aligned with System Design v1.1 and PRD v5:
+    - Single role (`qa_engineer`) with strict per-user project ownership (`projects.created_by == currentUser.id`).
+    - Governance-first execution: Approvals bind to an RFC 8785 Canonical JSON SHA-256 `plan_hash`, 24-hour TTL, and `max_executions = 1`.
+    - Zero-contact infra retry allowed only when `target_contacted == false` and `attempt_number == 1`.
+    - Strict separation of `defects`, `security_findings`, and `source_audit_findings`.
+  license:
+    name: Proprietary - SENTRIQ KP Baseline
+
+servers:
+  - url: http://127.0.0.1:8090/api/v1
+    description: Local Development Control Plane
+  - url: /api/v1
+    description: Relative Base URL (Reverse Proxy / Production)
+
+tags:
+  - name: Auth
+    description: Authentication and CLI/invitation provisioning (no public self-registration)
+  - name: Dashboard
+  - name: Projects
+  - name: Targets & Scopes
+  - name: Explorations
+  - name: Features
+  - name: Test Cases
+  - name: Test Plans
+  - name: AI Assistant
+  - name: Approvals
+  - name: Executions
+  - name: Findings
+  - name: Evidence
+  - name: Reports
+  - name: Settings
+  - name: Audit Logs
+
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login QA Engineer
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: qa@sentriq.local
+              password: correct-horse-battery-staple
+      responses:
+        '200':
+          description: Authenticated successfully (sets HttpOnly access & refresh cookies)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                user:
+                  id: 11111111-1111-4111-8111-111111111111
+                  email: qa@sentriq.local
+                  full_name: Lead QA Engineer
+                  role: qa_engineer
+                  account_status: active
+                expires_in: 900
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '429': { $ref: '#/components/responses/TooManyRequests429' }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate access and refresh tokens
+      security:
+        - refreshCookieAuth: []
+      responses:
+        '200':
+          description: Token pair rotated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh session and clear cookies
+      responses:
+        '204':
+          description: Logged out
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get authenticated QA Engineer profile
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+  /auth/invitations:
+    post:
+      tags: [Auth]
+      summary: Create single-use invitation token (24h TTL) for additional QA Engineer account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInvitationRequest'
+            example:
+              email: qa2@sentriq.local
+              full_name: Junior QA Engineer
+      responses:
+        '201':
+          description: Invitation created (token returned once)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateInvitationResponse'
+              example:
+                user_id: 22222222-2222-4222-8222-222222222222
+                email: qa2@sentriq.local
+                invitation_token: inv_live_once_token_example
+                expires_at: '2026-12-09T14:00:00Z'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /auth/accept-invitation:
+    post:
+      tags: [Auth]
+      summary: Activate invited QA Engineer account using single-use token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInvitationRequest'
+      responses:
+        '200':
+          description: Account activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard metrics and recent activities for authenticated QA Engineer
+      responses:
+        '200':
+          description: Aggregated dashboard metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummary'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+  /projects:
+    get:
+      tags: [Projects]
+      summary: List projects owned by authenticated QA Engineer
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, archived]
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of projects
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProjects'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+    post:
+      tags: [Projects]
+      summary: Create a new testing project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectRequest'
+            example:
+              name: E-Commerce Staging
+              description: Pengujian fungsional, keamanan dinamis, dan audit source code
+      responses:
+        '201':
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Projects]
+      summary: Get project details
+      responses:
+        '200':
+          description: Project details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDetail'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Projects]
+      summary: Update project metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectRequest'
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [Projects]
+      summary: Archive a project
+      responses:
+        '200':
+          description: Project archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /projects/{projectId}/targets:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Targets & Scopes]
+      summary: List targets in a project
+      responses:
+        '200':
+          description: Project targets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProjectTarget'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Targets & Scopes]
+      summary: Add web_url or github_repo target to project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTargetRequest'
+            examples:
+              web_url_standard:
+                value:
+                  target_type: web_url
+                  name: Staging Web
+                  web_url: https://staging.example.test
+                  authorization_status: declared_authorized
+                  authorization_note: Ticket KP-102
+                  is_private_lab: false
+                  private_lab_endpoints: []
+                  auth_config:
+                    type: bearer
+                    token: example-test-token
+              web_url_private_lab:
+                value:
+                  target_type: web_url
+                  name: Dummy Vulnerable Shop (Lab)
+                  web_url: http://dummy-shop.lab:3000
+                  authorization_status: declared_authorized
+                  authorization_note: Isolated Docker network sentriq-lab-targets
+                  is_private_lab: true
+                  private_lab_endpoints:
+                    - host: dummy-shop.lab
+                      ip: 172.29.0.10
+                      port: 3000
+              github_repo:
+                value:
+                  target_type: github_repo
+                  name: Shop Backend Repo
+                  repo_url: https://github.com/org/repo
+                  default_branch: main
+                  authorization_status: declared_authorized
+                  authorization_note: Read-only audit KP
+      responses:
+        '201':
+          description: Target created (secret credentials encrypted and omitted)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectTarget'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /targets/{targetId}:
+    parameters:
+      - $ref: '#/components/parameters/TargetId'
+    patch:
+      tags: [Targets & Scopes]
+      summary: Update target (automatically invalidates active approvals)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTargetRequest'
+      responses:
+        '200':
+          description: Target updated and affected approvals invalidated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetUpdateResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+    delete:
+      tags: [Targets & Scopes]
+      summary: Delete target (rejected if any execution is Running)
+      responses:
+        '204':
+          description: Target deleted
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /targets/{targetId}/validate:
+    parameters:
+      - $ref: '#/components/parameters/TargetId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Validate target URL reachability or read-only GitHub repository metadata
+      responses:
+        '200':
+          description: Validation result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetValidationResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /targets/{targetId}/scope:
+    parameters:
+      - $ref: '#/components/parameters/TargetId'
+    get:
+      tags: [Targets & Scopes]
+      summary: Get scope configuration for target
+      responses:
+        '200':
+          description: Target scope configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetScope'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    put:
+      tags: [Targets & Scopes]
+      summary: Update target scope (automatically invalidates affected approvals)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateScopeRequest'
+            example:
+              allowed_hosts: [staging.example.test]
+              include_paths: ['/api/*', '/checkout/*']
+              exclude_paths: ['/logout', '/admin/reset']
+              allowed_methods: [GET, POST]
+              allow_active_scan: false
+              max_requests_per_sec: 10
+              max_crawl_depth: 3
+              repo_max_size_mb: 100
+              repo_max_extracted_mb: 250
+              repo_max_file_count: 15000
+              repo_max_single_file_kb: 2048
+              repo_exclude_globs: ['node_modules/**', 'vendor/**', '.venv/**', 'dist/**', 'build/**', '.git/**']
+              privacy_level: standard
+      responses:
+        '200':
+          description: Updated scope and list of invalidated approvals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateScopeResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/test-email-provider:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Targets & Scopes]
+      summary: Get configured sandbox email/OTP provider for project
+      responses:
+        '200':
+          description: Sandbox email provider configuration (credentials masked)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestEmailProvider'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    put:
+      tags: [Targets & Scopes]
+      summary: Create or update sandbox email/OTP provider for project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertTestEmailProviderRequest'
+      responses:
+        '200':
+          description: Saved sandbox email provider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestEmailProvider'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+    delete:
+      tags: [Targets & Scopes]
+      summary: Delete sandbox email/OTP provider for project
+      responses:
+        '204':
+          description: Sandbox email provider deleted
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/test-email-provider/test:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Execute real SSRF-guarded connectivity and authentication check on sandbox email provider
+      responses:
+        '200':
+          description: Sandbox email provider test result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestEmailProviderTestResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /projects/{projectId}/target-accounts:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - name: target_id
+        in: query
+        required: false
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Targets & Scopes]
+      summary: List target website test accounts in a project (passwords masked)
+      responses:
+        '200':
+          description: Target test accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TargetAccount'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /targets/{targetId}/accounts:
+    parameters:
+      - $ref: '#/components/parameters/TargetId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Add manual target website test account encrypted in Credential Vault
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTargetAccountRequest'
+      responses:
+        '201':
+          description: Target test account created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetAccount'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /targets/{targetId}/accounts/register-auto:
+    parameters:
+      - $ref: '#/components/parameters/TargetId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Request autonomous Playwright test account registration (enforces allow_auto_register & approval policy)
+      responses:
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /target-accounts/{accountId}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    patch:
+      tags: [Targets & Scopes]
+      summary: Update target test account metadata or rotate password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTargetAccountRequest'
+      responses:
+        '200':
+          description: Updated target test account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetAccount'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+    delete:
+      tags: [Targets & Scopes]
+      summary: Delete target test account
+      responses:
+        '204':
+          description: Target test account deleted
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /target-accounts/{accountId}/test:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Verify Credential Vault AAD integrity and bound target reachability
+      responses:
+        '200':
+          description: Target account check result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetAccountTestResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /target-accounts/{accountId}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Targets & Scopes]
+      summary: Revoke target test account from further execution use
+      responses:
+        '200':
+          description: Revoked target test account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TargetAccount'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/features:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Features]
+      summary: List features / modules in a project
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: exploration_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of project features
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFeatures'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Features]
+      summary: Create a feature / module in a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFeatureRequest'
+            example:
+              name: Authentication & Session
+              description: Login, token rotation, password reset, and logout flows
+      responses:
+        '201':
+          description: Feature created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feature'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/explorations:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Explorations]
+      summary: List project website explorations (read-only)
+      parameters:
+        - name: target_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: execution_job_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ExplorationStatus'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of explorations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedExplorations'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: Get exploration detail with observation counts (read-only)
+      responses:
+        '200':
+          description: Exploration detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExplorationDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /explorations/{explorationId}/observations:
+    parameters:
+      - $ref: '#/components/parameters/ExplorationId'
+    get:
+      tags: [Explorations]
+      summary: List observations captured during an exploration (read-only)
+      parameters:
+        - name: observation_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/ExplorationObservationType'
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of exploration observations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedExplorationObservations'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /features/{featureId}:
+    parameters:
+      - $ref: '#/components/parameters/FeatureId'
+    get:
+      tags: [Features]
+      summary: Get feature detail and linked test cases
+      responses:
+        '200':
+          description: Feature detail with linked test cases
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Features]
+      summary: Update feature name or description
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateFeatureRequest'
+      responses:
+        '200':
+          description: Updated feature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feature'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+    delete:
+      tags: [Features]
+      summary: Delete an empty feature (rejected with 409 if test cases remain linked)
+      responses:
+        '204':
+          description: Feature deleted
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/test-cases:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Test Cases]
+      summary: List test cases in a project with filters, pagination, and dynamic metrics
+      parameters:
+        - name: feature_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: test_plan_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: classification
+          in: query
+          schema: { type: string, enum: [Positive, Negative, Boundary] }
+        - name: source_type
+          in: query
+          schema: { type: string, enum: [observed, ai_recommended, manual] }
+        - name: review_status
+          in: query
+          schema: { type: string, enum: [ai_suggested, approved, rejected] }
+        - name: latest_execution_status
+          in: query
+          schema:
+            type: string
+            enum: [NOT EXECUTED, QUEUED, RUNNING, PASS, FAIL, BLOCKED, SKIPPED, ERROR]
+        - name: is_enabled
+          in: query
+          schema: { type: boolean }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of test cases and summary counters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTestCases'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Test Cases]
+      summary: Create a manual, ai_recommended, or observed test case (always starts in ai_suggested review status)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTestCaseRequest'
+      responses:
+        '201':
+          description: Test case created (review_status=ai_suggested)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/test-cases/export:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ExportFormatParam'
+    get:
+      tags: [Test Cases]
+      summary: Export authorized project test cases as CSV or XLSX
+      parameters:
+        - name: feature_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: test_plan_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: classification
+          in: query
+          schema: { type: string, enum: [Positive, Negative, Boundary] }
+        - name: source_type
+          in: query
+          schema: { type: string, enum: [observed, ai_recommended, manual] }
+        - name: review_status
+          in: query
+          schema: { type: string, enum: [ai_suggested, approved, rejected] }
+        - name: latest_execution_status
+          in: query
+          schema:
+            type: string
+            enum: [NOT EXECUTED, QUEUED, RUNNING, PASS, FAIL, BLOCKED, SKIPPED, ERROR]
+        - name: is_enabled
+          in: query
+          schema: { type: boolean }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: Exported test cases in CSV or XLSX format
+          content:
+            text/csv:
+              schema: { type: string }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /test-cases/{testCaseId}:
+    parameters:
+      - $ref: '#/components/parameters/TestCaseId'
+    get:
+      tags: [Test Cases]
+      summary: Get test case detail including provenance, review metadata, and execution history summary
+      responses:
+        '200':
+          description: Test case detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Test Cases]
+      summary: Update test case fields (resets review_status to ai_suggested when approved content changes; preserves execution history)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTestCaseRequest'
+      responses:
+        '200':
+          description: Updated test case detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+    delete:
+      tags: [Test Cases]
+      summary: Delete test case (rejected with 409 if test_case_executions history exists or bound to active approval)
+      responses:
+        '204':
+          description: Test case deleted
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /test-cases/{testCaseId}/review:
+    parameters:
+      - $ref: '#/components/parameters/TestCaseId'
+    post:
+      tags: [Test Cases]
+      summary: Approve or reject a test case (records reviewer and timestamp in audit_logs)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewTestCaseRequest'
+      responses:
+        '200':
+          description: Test case review decision persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /test-cases/{testCaseId}/enable:
+    parameters:
+      - $ref: '#/components/parameters/TestCaseId'
+    post:
+      tags: [Test Cases]
+      summary: Enable test case for future execution eligibility
+      responses:
+        '200':
+          description: Test case enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /test-cases/{testCaseId}/disable:
+    parameters:
+      - $ref: '#/components/parameters/TestCaseId'
+    post:
+      tags: [Test Cases]
+      summary: Disable test case (blocked from execution while preserving history)
+      responses:
+        '200':
+          description: Test case disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestCaseDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/test-plans:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Test Plans]
+      summary: List test plans in a project
+      parameters:
+        - name: module
+          in: query
+          schema:
+            $ref: '#/components/schemas/ModuleType'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [draft, ready, archived]
+        - name: target_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of test plans
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTestPlans'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Test Plans]
+      summary: Create a test plan in a project with canonical snapshot and SHA-256 plan_hash
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTestPlanRequest'
+      responses:
+        '201':
+          description: Test plan created with canonical snapshot and plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/automation/plans:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [Test Plans]
+      summary: Create Automation Testing plan (Playwright)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAutomationPlanRequest'
+            example:
+              target_id: 33333333-3333-4333-8333-333333333333
+              title: Login & Checkout E2E
+              scan_mode: functional
+              parameters:
+                timeout_seconds: 600
+                record_video: true
+                viewport: 1280x720
+              test_case_ids: []
+      responses:
+        '201':
+          description: Automation plan created with canonical plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/security/plans:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [Test Plans]
+      summary: Create Dynamic Security Testing plan (OWASP ZAP / Nuclei)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSecurityPlanRequest'
+            example:
+              target_id: 33333333-3333-4333-8333-333333333333
+              title: Staging Passive + Nuclei
+              scan_mode: passive
+              tools: [zap, nuclei]
+              parameters:
+                zap_policy: baseline
+                nuclei_severities: [medium, high, critical]
+                timeout_seconds: 900
+      responses:
+        '201':
+          description: Security plan created with canonical plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/source-audit/plans:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [Test Plans]
+      summary: Create Source-Code Audit plan (GitHub read-only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSourceAuditPlanRequest'
+            example:
+              target_id: 44444444-4444-4444-8444-444444444444
+              title: Main Branch Audit
+              parameters:
+                commit_sha: 0123456789abcdef0123456789abcdef01234567
+                analyzers: [gitleaks, semgrep, ai_audit_hybrid]
+                audit_profile: standard
+      responses:
+        '201':
+          description: Source-audit plan created with canonical plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /test-plans/{planId}:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    get:
+      tags: [Test Plans]
+      summary: Get test plan detail including target, scope, canonical snapshot, linked test cases, and approval readiness
+      responses:
+        '200':
+          description: Test plan detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Test Plans]
+      summary: Update test plan (increments version and rebuilds canonical snapshot + plan_hash; rejected with 409 if bound to active approval or execution)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTestPlanRequest'
+      responses:
+        '200':
+          description: Updated test plan detail with new canonical snapshot and plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestPlanDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+    delete:
+      tags: [Test Plans]
+      summary: Delete test plan (rejected with 409 if bound to execution history or active approval)
+      responses:
+        '204':
+          description: Test plan deleted
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /ai/sessions:
+    get:
+      tags: [AI Assistant]
+      summary: List AI sessions
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated AI sessions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAISessions'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+    post:
+      tags: [AI Assistant]
+      summary: Create a new AI session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAISessionRequest'
+      responses:
+        '201':
+          description: AI session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AISession'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+
+  /ai/sessions/{sessionId}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      tags: [AI Assistant]
+      summary: Get AI session detail and message history
+      responses:
+        '200':
+          description: AI session with messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AISessionDetail'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /ai/sessions/{sessionId}/messages:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      tags: [AI Assistant]
+      summary: Send prompt to AI Orchestrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendAIMessageRequest'
+      responses:
+        '200':
+          description: Assistant response routed via Model Router & Privacy Gate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIMessageResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '429': { $ref: '#/components/responses/TooManyRequests429' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable503' }
+
+  /projects/{projectId}/ai/generate-plan:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [AI Assistant]
+      summary: Generate a Draft test plan using QA or Security Agent (never auto-approved)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AIGeneratePlanRequest'
+            example:
+              target_id: 33333333-3333-4333-8333-333333333333
+              module: automation
+              objective: Uji form login, register, dan validasi keranjang
+              preferred_privacy: standard
+      responses:
+        '201':
+          description: Draft test plan created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIGeneratePlanResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable503' }
+
+  /executions/{executionId}/ai/analyze:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [AI Assistant]
+      summary: Analyze execution results and generate evidence-backed recommendations
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AIAnalyzeExecutionRequest'
+      responses:
+        '200':
+          description: AI analysis completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIAnalyzeExecutionResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '503': { $ref: '#/components/responses/ServiceUnavailable503' }
+
+  /approvals:
+    get:
+      tags: [Approvals]
+      summary: List approvals in Approval Center
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ApprovalStatus'
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: test_plan_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of approvals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedApprovals'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /test-plans/{planId}/approvals:
+    parameters:
+      - $ref: '#/components/parameters/PlanId'
+    post:
+      tags: [Approvals]
+      summary: Submit test plan for approval (locks plan_hash and plan_snapshot)
+      responses:
+        '201':
+          description: Approval request created in Pending Approval state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /approvals/{approvalId}:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    get:
+      tags: [Approvals]
+      summary: Get approval detail including canonical plan_snapshot and plan_hash
+      responses:
+        '200':
+          description: Approval detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /approvals/{approvalId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    post:
+      tags: [Approvals]
+      summary: Approve pending execution plan (24h TTL, single-use max_executions=1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveRequest'
+            example:
+              expected_plan_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+              decision_note: Scope dan rate limit sesuai otorisasi
+      responses:
+        '200':
+          description: Approval granted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /approvals/{approvalId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    post:
+      tags: [Approvals]
+      summary: Reject pending execution plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectRequest'
+      responses:
+        '200':
+          description: Approval rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /executions:
+    get:
+      tags: [Executions]
+      summary: List execution jobs
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: module
+          in: query
+          schema:
+            $ref: '#/components/schemas/ModuleType'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ExecutionJobStatus'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated execution jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedExecutions'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+  /approvals/{approvalId}/execute:
+    parameters:
+      - $ref: '#/components/parameters/ApprovalId'
+    post:
+      tags: [Executions]
+      summary: Enqueue execution job after verifying Approved status, 24h TTL, quota, and plan_hash
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecuteApprovalRequest'
+      responses:
+        '202':
+          description: Execution job queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionQueuedResponse'
+              example:
+                execution_id: 55555555-5555-4555-8555-555555555555
+                attempt_number: 1
+                status: Queued
+                verified_plan_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /executions/{executionId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [Executions]
+      summary: Create new retry attempt ONLY if previous job failed infra before contacting target (target_contacted=false)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetryExecutionRequest'
+            example:
+              reason: Container startup infra failure before target request
+      responses:
+        '202':
+          description: Retry attempt queued with new execution_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetryQueuedResponse'
+              example:
+                execution_id: 66666666-6666-4666-8666-666666666666
+                parent_execution_id: 55555555-5555-4555-8555-555555555555
+                attempt_number: 2
+                status: Queued
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /executions/{executionId}:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    get:
+      tags: [Executions]
+      summary: Get execution job detail and execution_results
+      responses:
+        '200':
+          description: Execution job detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionDetail'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /executions/{executionId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [Executions]
+      summary: Cancel Queued job or force-kill Running worker container
+      responses:
+        '200':
+          description: Execution cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionJob'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /executions/{executionId}/events:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: |
+          Last monotonic event sequence ID received by the client before disconnecting.
+          If present within the single-instance in-memory EventBroker ring buffer, events with
+          `sequence_id > Last-Event-ID` are replayed (`replay_mode: incremental_replay`).
+          On initial connect, buffer eviction, or Control Plane restart, emits a sanitized
+          PostgreSQL state snapshot (`replay_mode: snapshot_on_reconnect`).
+        schema:
+          type: string
+          pattern: '^[0-9]+$'
+    get:
+      tags: [Executions]
+      summary: Server-Sent Events (SSE) stream for live execution status, logs, and metrics
+      description: |
+        Long-lived SSE stream (`text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`,
+        `X-Accel-Buffering: no`) bypassing global HTTP request/write timeouts.
+        Requires `cookieAuth` (`sentriq_access_token`) or `bearerAuth` and project ownership (`projects.created_by == currentUser.id`).
+        Payloads are strictly sanitized and never expose `container_id`, host filesystem paths,
+        credentials/tokens, `frozen_test_cases`, or internal `resource_limits`.
+        Emits `status`, `log`, `metric`, `completed`, and periodic `heartbeat` (15s) events, closing cleanly
+        when the execution reaches a terminal state (`Completed`, `Failed`, `TimedOut`, `Cancelled`) or the client disconnects.
+      responses:
+        '200':
+          description: |
+            SSE stream emitting `id: <sequence_id>` and `event: <status|log|metric|completed|heartbeat>`.
+            Payloads follow `ExecutionSSEEventEnvelope`.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/ExecutionSSEEventEnvelope'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /executions/{executionId}/live:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+      - name: Origin
+        in: header
+        required: false
+        description: |
+          Required on browser cookie-authenticated WebSocket upgrades; validated against allowed
+          frontend origins and server host to prevent Cross-Site WebSocket Hijacking (403 CSRF_ORIGIN_MISMATCH / CSRF_ORIGIN_REQUIRED).
+        schema:
+          type: string
+    get:
+      tags: [Executions]
+      summary: WebSocket stream for live pre-masked browser frames and step telemetry
+      description: |
+        Upgrades an authenticated `GET` request to an RFC 6455 WebSocket (`101 Switching Protocols`)
+        scoped by `RequireAuth` and `RequireResourceOwner`.
+        Because HTTP `GET` bypasses mutating-method CSRF middleware, cookie-authenticated upgrades
+        (`sentriq_access_token`) MUST pass strict `Origin` allowlist validation before protocol upgrade.
+        Zero inbound CDP ports are exposed: the Control Plane relays host-side IPC pre-masked JPEG
+        viewport frames (`<= 512 KiB`, rate-capped `<= 4 FPS`) as WebSocket Binary frames and
+        JSON control/step/log telemetry (`LiveStreamServerMessage`) as WebSocket Text frames.
+        Never exposes `container_id`, host filesystem paths, tokens, `frozen_test_cases`, or `resource_limits`.
+        Backpressure coalesces/drops stale frames for slow consumers instead of stalling execution.
+        WebSocket close codes: `1000` (normal/terminal completion), `1008` (auth/policy violation),
+        `1011` (internal stream failure), `1013` (sustained subscriber backpressure overflow).
+      responses:
+        '101':
+          description: Switching Protocols (WebSocket connection established; Text `LiveStreamServerMessage` JSON frames and Binary pre-masked `image/jpeg` frames)
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /executions/{executionId}/steps:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    get:
+      tags: [Executions]
+      summary: Get per-test-case execution history, ordered step results, and browser session summary
+      description: |
+        Returns persisted `test_case_executions`, ordered `execution_step_results`, and optional
+        `browser_sessions` metadata for an execution owned by the authenticated QA Engineer.
+        Screenshot artifacts are referenced strictly by `screenshot_evidence_id` (downloadable via `/evidence/{evidenceId}/download`).
+      parameters:
+        - name: test_case_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Execution steps and browser session metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionStepsResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /projects/{projectId}/defects:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Findings]
+      summary: List functional defects (strictly separated from vulnerabilities)
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TriageStatus'
+        - name: priority
+          in: query
+          schema:
+            $ref: '#/components/schemas/DefectPriority'
+        - name: defect_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/DefectType'
+        - name: source_type
+          in: query
+          schema:
+            type: string
+            enum: [automated, manual]
+        - name: test_case_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated functional defects
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedDefects'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Findings]
+      summary: Manually create a functional defect (linked optionally to execution result, test case, and test case execution)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDefectRequest'
+      responses:
+        '201':
+          description: Manual defect created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefectDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/defects/export:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ExportFormatParam'
+    get:
+      tags: [Findings]
+      summary: Export authorized project defects as CSV or XLSX
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TriageStatus'
+        - name: priority
+          in: query
+          schema:
+            $ref: '#/components/schemas/DefectPriority'
+        - name: defect_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/DefectType'
+        - name: source_type
+          in: query
+          schema:
+            type: string
+            enum: [automated, manual]
+        - name: test_case_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: Exported defects in CSV or XLSX format
+          content:
+            text/csv:
+              schema: { type: string }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /defects/{defectId}:
+    parameters:
+      - $ref: '#/components/parameters/DefectId'
+    get:
+      tags: [Findings]
+      summary: Get functional defect detail including linked test case and evidence references
+      responses:
+        '200':
+          description: Defect detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefectDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Findings]
+      summary: Update functional defect triage status, priority, or details
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDefectRequest'
+      responses:
+        '200':
+          description: Defect updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefectDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/security-findings:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Findings]
+      summary: List dynamic security findings (ZAP / Nuclei)
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/SeverityLevel'
+        - name: tool_source
+          in: query
+          schema:
+            type: string
+            enum: [zap, nuclei]
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/SecurityFindingStatus'
+        - name: confidence
+          in: query
+          schema:
+            $ref: '#/components/schemas/SecurityConfidence'
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated security findings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSecurityFindings'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /projects/{projectId}/security-findings/export:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ExportFormatParam'
+    get:
+      tags: [Findings]
+      summary: Export authorized project security findings as CSV or XLSX
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/SeverityLevel'
+        - name: tool_source
+          in: query
+          schema:
+            type: string
+            enum: [zap, nuclei]
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/SecurityFindingStatus'
+        - name: confidence
+          in: query
+          schema:
+            $ref: '#/components/schemas/SecurityConfidence'
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: Exported security findings in CSV or XLSX format
+          content:
+            text/csv:
+              schema: { type: string }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /security-findings/{findingId}:
+    parameters:
+      - $ref: '#/components/parameters/SecurityFindingId'
+    get:
+      tags: [Findings]
+      summary: Get dynamic security finding detail including linked evidence references
+      responses:
+        '200':
+          description: Security finding detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityFindingDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Findings]
+      summary: Update dynamic security finding status, confidence, or triage note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSecurityFindingRequest'
+      responses:
+        '200':
+          description: Security finding updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityFindingDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /projects/{projectId}/source-audit-findings:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Findings]
+      summary: List source-code audit findings
+      parameters:
+        - name: verdict
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditVerdict'
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/SeverityLevel'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TriageStatus'
+        - name: finding_category
+          in: query
+          schema:
+            $ref: '#/components/schemas/SourceAuditCategory'
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated source-audit findings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedSourceAuditFindings'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /projects/{projectId}/source-audit-findings/export:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ExportFormatParam'
+    get:
+      tags: [Findings]
+      summary: Export authorized project source-audit findings as CSV or XLSX
+      parameters:
+        - name: verdict
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditVerdict'
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/SeverityLevel'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TriageStatus'
+        - name: finding_category
+          in: query
+          schema:
+            $ref: '#/components/schemas/SourceAuditCategory'
+        - name: execution_result_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: Exported source-audit findings in CSV or XLSX format
+          content:
+            text/csv:
+              schema: { type: string }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /source-audit-findings/{findingId}:
+    parameters:
+      - $ref: '#/components/parameters/SourceAuditFindingId'
+    get:
+      tags: [Findings]
+      summary: Get source-audit finding detail including repository/file reference and linked evidence
+      responses:
+        '200':
+          description: Source audit finding detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceAuditFindingDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    patch:
+      tags: [Findings]
+      summary: Update source-code audit finding triage status and optional note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTriageStatusRequest'
+      responses:
+        '200':
+          description: Source audit finding updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceAuditFindingDetail'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /evidence/{evidenceId}/link:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      summary: Link an existing project-scoped evidence artifact to a defect, security finding, or source-audit finding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkEvidenceRequest'
+      responses:
+        '200':
+          description: Evidence linked to finding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceItem'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /executions/{executionId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    get:
+      tags: [Evidence]
+      summary: List evidence metadata artifacts for an execution
+      responses:
+        '200':
+          description: Evidence list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EvidenceItem'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /evidence/{evidenceId}/download:
+    parameters:
+      - $ref: '#/components/parameters/EvidenceId'
+    get:
+      tags: [Evidence]
+      summary: Download evidence file after SHA-256 integrity verification
+      responses:
+        '200':
+          description: Binary evidence stream with Content-Disposition attachment
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /internal/executions/{executionId}/token/renew:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [Executions]
+      summary: Renew short-lived Ed25519 worker ingestion token for an active worker lease
+      security:
+        - workerBearerAuth: []
+      responses:
+        '200':
+          description: Renewed Ed25519 worker JWT bound to execution_id, worker_id, attempt_number, and verified_plan_hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerTokenRenewResponse'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+
+  /internal/executions/{executionId}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [Evidence]
+      summary: Upload and stage a single evidence artifact for SHA-256, MIME, and path-confinement validation
+      security:
+        - workerBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, evidence_type, relative_path, mime_type]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                evidence_type:
+                  $ref: '#/components/schemas/EvidenceType'
+                relative_path:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                mime_type:
+                  type: string
+                  minLength: 3
+                  maxLength: 120
+                sha256_digest:
+                  $ref: '#/components/schemas/SHA256Hex'
+      responses:
+        '201':
+          description: Artifact verified and staged under server-controlled storage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StagedEvidenceResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '413':
+          description: Uploaded artifact exceeds maximum size limit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '415':
+          description: Unsupported or unsafe media type
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /internal/executions/{executionId}/result:
+    parameters:
+      - $ref: '#/components/parameters/ExecutionId'
+    post:
+      tags: [Executions]
+      summary: Ingest strict worker-result.v1 JSON payload, promote verified blobs, and commit execution state atomically
+      security:
+        - workerBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkerResultSubmissionRequest'
+      responses:
+        '200':
+          description: Execution result persisted (or idempotent replay verified)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerResultIngestResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '413':
+          description: Result payload exceeds maximum size limit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /projects/{projectId}/reports:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Reports]
+      summary: List consolidated reports for project
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated reports
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedReports'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+    post:
+      tags: [Reports]
+      summary: Generate consolidated report across 1-3 testing modules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReportRequest'
+      responses:
+        '201':
+          description: Consolidated report generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /reports/{reportId}:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [Reports]
+      summary: Get consolidated report detail (defects and security findings kept separated)
+      responses:
+        '200':
+          description: Report detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /reports/{reportId}/export:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+      - name: format
+        in: query
+        required: true
+        schema:
+          type: string
+          enum: [markdown, json, html, pdf]
+    get:
+      tags: [Reports]
+      summary: Export report in requested format (PDF rendered via isolated Chromium --network=none container)
+      responses:
+        '200':
+          description: Exported report content
+          content:
+            text/markdown:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+            text/html:
+              schema:
+                type: string
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable503' }
+
+  /settings/ai-models:
+    get:
+      tags: [Settings]
+      summary: List caller-owned AI provider configurations (API keys masked, isolated per user)
+      responses:
+        '200':
+          description: AI model configurations owned by the authenticated caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AIModelConfig'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+    post:
+      tags: [Settings]
+      summary: Add per-user Cloud AI or Owner-only Local AI model configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAIModelConfigRequest'
+      responses:
+        '201':
+          description: Model config created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIModelConfig'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /settings/ai-models/{configId}:
+    parameters:
+      - $ref: '#/components/parameters/ConfigId'
+    patch:
+      tags: [Settings]
+      summary: Update caller-owned AI model configuration (empty api_key retains existing key)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAIModelConfigRequest'
+      responses:
+        '200':
+          description: Model config updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIModelConfig'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '409': { $ref: '#/components/responses/Conflict409' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+    delete:
+      tags: [Settings]
+      summary: Delete caller-owned AI model configuration
+      responses:
+        '204':
+          description: Model configuration deleted
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+
+  /settings/ai-models/{configId}/test:
+    parameters:
+      - $ref: '#/components/parameters/ConfigId'
+    post:
+      tags: [Settings]
+      summary: Execute real authentication, model lookup, and completion probe against configured provider
+      responses:
+        '200':
+          description: Provider connectivity result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestAIModelResponse'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '403': { $ref: '#/components/responses/Forbidden403' }
+        '404': { $ref: '#/components/responses/NotFound404' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable503' }
+
+  /settings/governance:
+    get:
+      tags: [Settings]
+      summary: Read global governance and resource limits policy
+      responses:
+        '200':
+          description: Governance policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernanceSettings'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+    put:
+      tags: [Settings]
+      summary: Update permitted operational settings without weakening mandatory security guardrails
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovernanceSettings'
+      responses:
+        '200':
+          description: Governance settings updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernanceSettings'
+        '400': { $ref: '#/components/responses/BadRequest400' }
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity422' }
+
+  /audit-logs:
+    get:
+      tags: [Audit Logs]
+      summary: Query immutable audit logs
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated audit log entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAuditLogs'
+        '401': { $ref: '#/components/responses/Unauthorized401' }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sentriq_access_token
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookieAuth:
+      type: apiKey
+      in: cookie
+      name: sentriq_refresh_token
+    workerBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: EdDSA-JWT
+
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    LimitParam:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    ExportFormatParam:
+      name: format
+      in: query
+      required: true
+      schema:
+        type: string
+        enum: [csv, xlsx]
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TargetId:
+      name: targetId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FeatureId:
+      name: featureId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ExplorationId:
+      name: explorationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TestCaseId:
+      name: testCaseId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PlanId:
+      name: planId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ApprovalId:
+      name: approvalId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ExecutionId:
+      name: executionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DefectId:
+      name: defectId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SecurityFindingId:
+      name: findingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SourceAuditFindingId:
+      name: findingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    EvidenceId:
+      name: evidenceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ReportId:
+      name: reportId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ConfigId:
+      name: configId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest400:
+      description: Bad Request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Unauthorized401:
+      description: Unauthorized
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden403:
+      description: Forbidden
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound404:
+      description: Resource Not Found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Conflict409:
+      description: Conflict (duplicate, invalidated/expired approval, or target_contacted retry block)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    UnprocessableEntity422:
+      description: Semantic / Scope / SSRF Validation Failed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TooManyRequests429:
+      description: Rate Limit Exceeded
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ServiceUnavailable503:
+      description: AI Provider Unavailable (fail-closed or degraded_unavailable)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  schemas:
+    SHA256Hex:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              example: APPROVAL_PLAN_HASH_MISMATCH
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+            request_id:
+              type: string
+
+    PaginationMeta:
+      type: object
+      required: [page, limit, total_items, total_pages]
+      properties:
+        page: { type: integer, minimum: 1 }
+        limit: { type: integer, minimum: 1, maximum: 100 }
+        total_items: { type: integer, minimum: 0 }
+        total_pages: { type: integer, minimum: 0 }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, minLength: 8, maxLength: 128 }
+
+    UserProfile:
+      type: object
+      required: [id, email, full_name, role, account_status, is_owner]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        full_name: { type: string }
+        role: { type: string, const: qa_engineer }
+        account_status: { type: string, enum: [invited, active, disabled] }
+        is_owner: { type: boolean, description: 'Deployment Owner flag (not a role); gates Local AI configuration.' }
+        last_login_at: { type: [string, 'null'], format: date-time }
+
+    LoginResponse:
+      type: object
+      required: [user, expires_in]
+      properties:
+        user: { $ref: '#/components/schemas/UserProfile' }
+        expires_in: { type: integer, example: 900 }
+
+    CreateInvitationRequest:
+      type: object
+      required: [email, full_name]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 255 }
+        full_name: { type: string, minLength: 2, maxLength: 150 }
+
+    CreateInvitationResponse:
+      type: object
+      required: [user_id, email, invitation_token, expires_at]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        invitation_token: { type: string }
+        expires_at: { type: string, format: date-time }
+
+    AcceptInvitationRequest:
+      type: object
+      required: [token, password]
+      additionalProperties: false
+      properties:
+        token: { type: string, minLength: 16 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+
+    DashboardSummary:
+      type: object
+      required:
+        - total_projects
+        - total_test_executions
+        - passed_tests
+        - failed_tests
+        - total_vulnerabilities
+        - critical_findings
+        - recent_activities
+        - latest_test_results
+      properties:
+        total_projects: { type: integer, minimum: 0 }
+        total_test_executions: { type: integer, minimum: 0 }
+        passed_tests: { type: integer, minimum: 0 }
+        failed_tests: { type: integer, minimum: 0 }
+        total_vulnerabilities: { type: integer, minimum: 0 }
+        critical_findings: { type: integer, minimum: 0 }
+        recent_activities:
+          type: array
+          items: { $ref: '#/components/schemas/AuditLogEntry' }
+        latest_test_results:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionJob' }
+
+    CreateProjectRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 3, maxLength: 150 }
+        description: { type: string, maxLength: 2000, default: '' }
+
+    UpdateProjectRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 3, maxLength: 150 }
+        description: { type: string, maxLength: 2000 }
+
+    Project:
+      type: object
+      required: [id, created_by, name, description, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        created_by: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [active, archived] }
+        archived_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    ProjectDetail:
+      allOf:
+        - $ref: '#/components/schemas/Project'
+        - type: object
+          required: [targets_count, test_plans_count, open_defects_count, open_vulnerabilities_count]
+          properties:
+            targets_count: { type: integer, minimum: 0 }
+            test_plans_count: { type: integer, minimum: 0 }
+            open_defects_count: { type: integer, minimum: 0 }
+            open_vulnerabilities_count: { type: integer, minimum: 0 }
+
+    PaginatedProjects:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Project' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    PrivateLabEndpoint:
+      type: object
+      required: [host, ip, port]
+      additionalProperties: false
+      properties:
+        host: { type: string, minLength: 1, maxLength: 253 }
+        ip: { type: string, format: ipv4 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+
+    TargetAuthConfigInput:
+      type: object
+      required: [type, token]
+      additionalProperties: false
+      properties:
+        type: { type: string, enum: [bearer, basic, cookie, form_login, github_pat_ro] }
+        token: { type: string, minLength: 1 }
+        username: { type: string }
+
+    CreateTargetRequest:
+      type: object
+      required: [target_type, name, authorization_status]
+      additionalProperties: false
+      properties:
+        target_type: { type: string, enum: [web_url, github_repo] }
+        name: { type: string, minLength: 2, maxLength: 150 }
+        web_url: { type: [string, 'null'], format: uri }
+        repo_url: { type: [string, 'null'], pattern: '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' }
+        default_branch: { type: [string, 'null'], maxLength: 120 }
+        authorization_status: { type: string, enum: [declared_authorized, pending_verification, revoked] }
+        authorization_note: { type: string, maxLength: 1000, default: '' }
+        is_private_lab: { type: boolean, default: false }
+        private_lab_endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/PrivateLabEndpoint' }
+          default: []
+        auth_config:
+          $ref: '#/components/schemas/TargetAuthConfigInput'
+
+    UpdateTargetRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 150 }
+        web_url: { type: string, format: uri }
+        repo_url: { type: string, pattern: '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' }
+        default_branch: { type: string, maxLength: 120 }
+        authorization_status: { type: string, enum: [declared_authorized, pending_verification, revoked] }
+        authorization_note: { type: string, maxLength: 1000 }
+        is_private_lab: { type: boolean }
+        private_lab_endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/PrivateLabEndpoint' }
+        auth_config: { $ref: '#/components/schemas/TargetAuthConfigInput' }
+
+    ProjectTarget:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_type
+        - name
+        - authorization_status
+        - is_private_lab
+        - private_lab_endpoints
+        - has_auth_config
+        - validation_status
+        - created_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_type: { type: string, enum: [web_url, github_repo] }
+        name: { type: string }
+        web_url: { type: [string, 'null'] }
+        repo_url: { type: [string, 'null'] }
+        default_branch: { type: [string, 'null'] }
+        authorization_status: { type: string, enum: [declared_authorized, pending_verification, revoked] }
+        authorization_note: { type: string }
+        is_private_lab: { type: boolean }
+        private_lab_endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/PrivateLabEndpoint' }
+        has_auth_config: { type: boolean }
+        validation_status: { type: string, enum: [pending, valid, invalid] }
+        last_validated_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+
+    TargetUpdateResponse:
+      type: object
+      required: [target, invalidated_approval_ids]
+      properties:
+        target: { $ref: '#/components/schemas/ProjectTarget' }
+        invalidated_approval_ids:
+          type: array
+          items: { type: string, format: uuid }
+
+    TargetValidationResponse:
+      type: object
+      required: [target_id, validation_status, checked_at]
+      properties:
+        target_id: { type: string, format: uuid }
+        validation_status: { type: string, enum: [valid, invalid] }
+        details: { type: object, additionalProperties: true }
+        checked_at: { type: string, format: date-time }
+
+    TargetScope:
+      type: object
+      required:
+        - id
+        - target_id
+        - allowed_hosts
+        - include_paths
+        - exclude_paths
+        - allowed_methods
+        - allow_active_scan
+        - max_requests_per_sec
+        - max_crawl_depth
+        - repo_max_size_mb
+        - repo_max_extracted_mb
+        - repo_max_file_count
+        - repo_max_single_file_kb
+        - repo_exclude_globs
+        - privacy_level
+        - allow_auto_register
+        - consent_policy
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        allowed_hosts: { type: array, items: { type: string } }
+        include_paths: { type: array, items: { type: string } }
+        exclude_paths: { type: array, items: { type: string } }
+        allowed_methods:
+          type: array
+          items: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+        allow_active_scan: { type: boolean }
+        max_requests_per_sec: { type: integer, minimum: 1, maximum: 100 }
+        max_crawl_depth: { type: integer, minimum: 1, maximum: 10 }
+        repo_max_size_mb: { type: integer, minimum: 1, maximum: 100 }
+        repo_max_extracted_mb: { type: integer, minimum: 1, maximum: 250 }
+        repo_max_file_count: { type: integer, minimum: 1, maximum: 15000 }
+        repo_max_single_file_kb: { type: integer, minimum: 1, maximum: 2048 }
+        repo_exclude_globs: { type: array, items: { type: string } }
+        privacy_level: { type: string, enum: [standard, confidential] }
+        allow_auto_register: { type: boolean }
+        consent_policy: { type: string, enum: [reject_all, explicit_required_only] }
+        updated_at: { type: string, format: date-time }
+
+    UpdateScopeRequest:
+      type: object
+      required:
+        - allowed_hosts
+        - include_paths
+        - exclude_paths
+        - allowed_methods
+        - allow_active_scan
+        - max_requests_per_sec
+        - max_crawl_depth
+        - privacy_level
+      additionalProperties: false
+      properties:
+        allowed_hosts: { type: array, items: { type: string }, minItems: 1 }
+        include_paths: { type: array, items: { type: string } }
+        exclude_paths: { type: array, items: { type: string } }
+        allowed_methods:
+          type: array
+          items: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+        allow_active_scan: { type: boolean }
+        max_requests_per_sec: { type: integer, minimum: 1, maximum: 100 }
+        max_crawl_depth: { type: integer, minimum: 1, maximum: 10 }
+        repo_max_size_mb: { type: integer, minimum: 1, maximum: 100 }
+        repo_max_extracted_mb: { type: integer, minimum: 1, maximum: 250 }
+        repo_max_file_count: { type: integer, minimum: 1, maximum: 15000 }
+        repo_max_single_file_kb: { type: integer, minimum: 1, maximum: 2048 }
+        repo_exclude_globs: { type: array, items: { type: string } }
+        privacy_level: { type: string, enum: [standard, confidential] }
+        allow_auto_register: { type: boolean }
+        consent_policy: { type: string, enum: [reject_all, explicit_required_only] }
+
+    UpdateScopeResponse:
+      type: object
+      required: [scope, invalidated_approval_ids]
+      properties:
+        scope: { $ref: '#/components/schemas/TargetScope' }
+        invalidated_approval_ids:
+          type: array
+          items: { type: string, format: uuid }
+
+    UpsertTestEmailProviderRequest:
+      type: object
+      required: [name, provider_kind, endpoint_url]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        provider_kind: { type: string, enum: [mailpit, mailhog, sandbox_webhook] }
+        endpoint_url: { type: string, format: uri }
+        credential: { type: string }
+        clear_credentials: { type: boolean }
+        is_private_lab: { type: boolean }
+        private_lab_endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/PrivateLabEndpoint' }
+        is_enabled: { type: boolean }
+
+    TestEmailProvider:
+      type: object
+      required:
+        - id
+        - project_id
+        - name
+        - provider_kind
+        - endpoint_url
+        - has_credentials
+        - is_private_lab
+        - private_lab_endpoints
+        - is_enabled
+        - connection_status
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        provider_kind: { type: string, enum: [mailpit, mailhog, sandbox_webhook] }
+        endpoint_url: { type: string, format: uri }
+        has_credentials: { type: boolean }
+        credentials_masked: { type: [string, 'null'] }
+        is_private_lab: { type: boolean }
+        private_lab_endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/PrivateLabEndpoint' }
+        is_enabled: { type: boolean }
+        connection_status: { type: string, enum: [not_tested, connected, auth_failed, timeout, unavailable, invalid] }
+        last_latency_ms: { type: [integer, 'null'], minimum: 0 }
+        last_error: { type: [string, 'null'] }
+        last_tested_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TestEmailProviderTestResponse:
+      type: object
+      required: [provider_id, provider_kind, connection_status, reachable, latency_ms, detail, checked_at]
+      properties:
+        provider_id: { type: string, format: uuid }
+        provider_kind: { type: string, enum: [mailpit, mailhog, sandbox_webhook] }
+        connection_status: { type: string, enum: [not_tested, connected, auth_failed, timeout, unavailable, invalid] }
+        reachable: { type: boolean }
+        latency_ms: { type: integer, minimum: 0 }
+        detail: { type: string }
+        checked_at: { type: string, format: date-time }
+
+    CreateTargetAccountRequest:
+      type: object
+      required: [account_label, email, password]
+      additionalProperties: false
+      properties:
+        account_label: { type: string, minLength: 2, maxLength: 120 }
+        username: { type: [string, 'null'], maxLength: 150 }
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, minLength: 1, maxLength: 512 }
+        profile_data: { type: object, additionalProperties: true }
+        email_provider_id: { type: [string, 'null'], format: uuid }
+
+    UpdateTargetAccountRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        account_label: { type: string, minLength: 2, maxLength: 120 }
+        username: { type: [string, 'null'], maxLength: 150 }
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, maxLength: 512 }
+        profile_data: { type: object, additionalProperties: true }
+        clear_profile_data: { type: boolean }
+        email_provider_id: { type: [string, 'null'], format: uuid }
+        clear_email_provider_id: { type: boolean }
+
+    TargetAccount:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - account_label
+        - email
+        - password_masked
+        - has_profile_data
+        - account_origin
+        - registration_status
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        email_provider_id: { type: [string, 'null'], format: uuid }
+        created_by_execution_id: { type: [string, 'null'], format: uuid }
+        account_label: { type: string }
+        username: { type: [string, 'null'] }
+        email: { type: string }
+        password_masked: { type: string }
+        has_profile_data: { type: boolean }
+        account_origin: { type: string, enum: [manual, auto_registered] }
+        registration_status: { type: string, enum: [pending, verified, login_verified, blocked, revoked] }
+        blocked_reason: { type: [string, 'null'] }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TargetAccountTestResponse:
+      type: object
+      required: [account_id, target_id, vault_integrity, target_reachable, latency_ms, detail, checked_at]
+      properties:
+        account_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        vault_integrity: { type: boolean }
+        target_reachable: { type: boolean }
+        latency_ms: { type: integer, minimum: 0 }
+        detail: { type: string }
+        checked_at: { type: string, format: date-time }
+
+    ModuleType:
+      type: string
+      enum: [exploration, automation, security, source_audit]
+
+    ScanMode:
+      type: string
+      enum: [exploration, functional, auto_registration, passive, active, static_ai]
+
+    ScenarioStep:
+      type: object
+      required: [action, target, expected]
+      properties:
+        action:
+          type: string
+          enum: [goto, click, fill, select, assert_text, assert_visible, api_request]
+        target: { type: string, minLength: 1 }
+        value_ref: { type: string }
+        expected: { type: string, minLength: 1 }
+
+    TestScenarioInput:
+      type: object
+      required: [code, title, category, steps]
+      additionalProperties: false
+      properties:
+        code: { type: string, pattern: '^[A-Z]+-[0-9]{3,5}$' }
+        title: { type: string, minLength: 2, maxLength: 200 }
+        category: { type: string, enum: [ui, navigation, form, validation, api, security_check] }
+        steps:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ScenarioStep' }
+        is_enabled: { type: boolean, default: true }
+        order_index: { type: integer, minimum: 0, default: 0 }
+
+    TestScenario:
+      allOf:
+        - $ref: '#/components/schemas/TestScenarioInput'
+        - type: object
+          required: [id, test_plan_id]
+          properties:
+            id: { type: string, format: uuid }
+            test_plan_id: { type: string, format: uuid }
+
+    CreateTestPlanRequest:
+      type: object
+      required: [target_id, title, module]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        ai_session_id: { type: [string, 'null'], format: uuid }
+        title: { type: string, minLength: 3, maxLength: 200 }
+        module: { $ref: '#/components/schemas/ModuleType' }
+        scan_mode: { $ref: '#/components/schemas/ScanMode' }
+        tools:
+          type: array
+          items: { type: string }
+        parameters: { type: object, additionalProperties: true }
+        test_case_ids:
+          type: array
+          items: { type: string, format: uuid }
+        status: { type: string, enum: [draft, ready], default: draft }
+
+    CreateAutomationPlanRequest:
+      type: object
+      required: [target_id, title]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        ai_session_id: { type: [string, 'null'], format: uuid }
+        title: { type: string, minLength: 3, maxLength: 200 }
+        scan_mode: { type: string, enum: [functional, auto_registration], default: functional }
+        parameters:
+          type: object
+          additionalProperties: true
+        test_case_ids:
+          type: array
+          items: { type: string, format: uuid }
+        status: { type: string, enum: [draft, ready], default: draft }
+
+    CreateSecurityPlanRequest:
+      type: object
+      required: [target_id, title, scan_mode, tools]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        title: { type: string, minLength: 3, maxLength: 200 }
+        scan_mode: { type: string, enum: [passive, active] }
+        tools:
+          type: array
+          minItems: 1
+          items: { type: string, enum: [zap, nuclei] }
+        parameters:
+          type: object
+          properties:
+            zap_policy: { type: string }
+            nuclei_severities:
+              type: array
+              items: { $ref: '#/components/schemas/SeverityLevel' }
+            timeout_seconds: { type: integer, minimum: 30, maximum: 3600, default: 900 }
+
+    CreateSourceAuditPlanRequest:
+      type: object
+      required: [target_id, title, parameters]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        title: { type: string, minLength: 3, maxLength: 200 }
+        parameters:
+          type: object
+          required: [analyzers]
+          properties:
+            commit_sha: { type: string, pattern: '^[a-f0-9]{40}$' }
+            analyzers:
+              type: array
+              minItems: 1
+              items: { type: string, enum: [gitleaks, semgrep, ai_audit_hybrid] }
+            audit_profile: { type: string, enum: [quick, standard, deep], default: standard }
+
+    CreateFeatureRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 150 }
+        description: { type: string, maxLength: 2000, default: '' }
+        exploration_id: { type: [string, 'null'], format: uuid }
+        source_observation_id: { type: [string, 'null'], format: uuid }
+
+    UpdateFeatureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 150 }
+        description: { type: string, maxLength: 2000 }
+
+    Feature:
+      type: object
+      required:
+        - id
+        - project_id
+        - exploration_id
+        - source_observation_id
+        - name
+        - description
+        - test_cases_count
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        exploration_id: { type: [string, 'null'], format: uuid }
+        source_observation_id: { type: [string, 'null'], format: uuid }
+        name: { type: string }
+        description: { type: string }
+        test_cases_count: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    FeatureTestCaseSummary:
+      type: object
+      required:
+        - id
+        - target_id
+        - test_plan_id
+        - test_case_code
+        - classification
+        - title
+        - objective
+        - source_type
+        - review_status
+        - priority
+        - is_enabled
+        - order_index
+        - latest_execution_status
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        test_plan_id: { type: [string, 'null'], format: uuid }
+        test_case_code: { type: string }
+        classification: { type: string, enum: [Positive, Negative, Boundary] }
+        title: { type: string }
+        objective: { type: string }
+        source_type: { type: string, enum: [observed, ai_recommended, manual] }
+        review_status: { type: string, enum: [ai_suggested, approved, rejected] }
+        priority: { type: string, enum: [Critical, High, Medium, Low] }
+        is_enabled: { type: boolean }
+        order_index: { type: integer, minimum: 0 }
+        latest_execution_status:
+          type: string
+          enum: [NOT EXECUTED, QUEUED, RUNNING, PASS, FAIL, BLOCKED, SKIPPED, ERROR]
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    FeatureDetail:
+      allOf:
+        - $ref: '#/components/schemas/Feature'
+        - type: object
+          required: [test_cases]
+          properties:
+            test_cases:
+              type: array
+              items: { $ref: '#/components/schemas/FeatureTestCaseSummary' }
+
+    PaginatedFeatures:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Feature' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    CreateTestCaseRequest:
+      type: object
+      required: [target_id, classification, title, source_type, expected_result]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        feature_id: { type: [string, 'null'], format: uuid }
+        test_plan_id: { type: [string, 'null'], format: uuid }
+        observation_id: { type: [string, 'null'], format: uuid }
+        exploration_id: { type: [string, 'null'], format: uuid }
+        test_case_code: { type: string, minLength: 2, maxLength: 40 }
+        classification: { type: string, enum: [Positive, Negative, Boundary] }
+        title: { type: string, minLength: 3, maxLength: 250 }
+        objective: { type: string, maxLength: 4000, default: '' }
+        source_type: { type: string, enum: [observed, ai_recommended, manual] }
+        priority: { type: string, enum: [Critical, High, Medium, Low], default: Medium }
+        preconditions: { type: string, maxLength: 4000, default: '' }
+        test_data: { type: object, additionalProperties: true }
+        steps:
+          type: array
+          items: {}
+        expected_result: { type: string, minLength: 1, maxLength: 4000 }
+        assertions:
+          type: array
+          items: {}
+        dependencies:
+          type: array
+          items: { type: string }
+        assignee_1: { type: string, maxLength: 120, default: '' }
+        assignee_2: { type: string, maxLength: 120, default: '' }
+        notes: { type: string, maxLength: 4000, default: '' }
+        is_enabled: { type: boolean, default: true }
+        order_index: { type: integer, minimum: 0, default: 0 }
+
+    UpdateTestCaseRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        feature_id: { type: [string, 'null'], format: uuid }
+        clear_feature_id: { type: boolean }
+        test_plan_id: { type: [string, 'null'], format: uuid }
+        clear_test_plan_id: { type: boolean }
+        test_case_code: { type: string, minLength: 2, maxLength: 40 }
+        classification: { type: string, enum: [Positive, Negative, Boundary] }
+        title: { type: string, minLength: 3, maxLength: 250 }
+        objective: { type: string, maxLength: 4000 }
+        priority: { type: string, enum: [Critical, High, Medium, Low] }
+        preconditions: { type: string, maxLength: 4000 }
+        test_data: { type: object, additionalProperties: true }
+        steps:
+          type: array
+          items: {}
+        expected_result: { type: string, minLength: 1, maxLength: 4000 }
+        assertions:
+          type: array
+          items: {}
+        dependencies:
+          type: array
+          items: { type: string }
+        assignee_1: { type: string, maxLength: 120 }
+        assignee_2: { type: string, maxLength: 120 }
+        notes: { type: string, maxLength: 4000 }
+        is_enabled: { type: boolean }
+        order_index: { type: integer, minimum: 0 }
+
+    ReviewTestCaseRequest:
+      type: object
+      required: [decision]
+      additionalProperties: false
+      properties:
+        decision: { type: string, enum: [approved, rejected] }
+        review_note: { type: string, maxLength: 1000, default: '' }
+
+    TestCase:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - feature_id
+        - test_plan_id
+        - observation_id
+        - test_case_code
+        - classification
+        - title
+        - objective
+        - source_type
+        - review_status
+        - priority
+        - preconditions
+        - test_data
+        - steps
+        - expected_result
+        - assertions
+        - dependencies
+        - assignee_1
+        - assignee_2
+        - notes
+        - is_enabled
+        - order_index
+        - latest_execution_status
+        - latest_execution_case_id
+        - created_by
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        feature_id: { type: [string, 'null'], format: uuid }
+        test_plan_id: { type: [string, 'null'], format: uuid }
+        observation_id: { type: [string, 'null'], format: uuid }
+        test_case_code: { type: string }
+        classification: { type: string, enum: [Positive, Negative, Boundary] }
+        title: { type: string }
+        objective: { type: string }
+        source_type: { type: string, enum: [observed, ai_recommended, manual] }
+        review_status: { type: string, enum: [ai_suggested, approved, rejected] }
+        priority: { type: string, enum: [Critical, High, Medium, Low] }
+        preconditions: { type: string }
+        test_data: { type: object, additionalProperties: true }
+        steps: { type: array, items: {} }
+        expected_result: { type: string }
+        assertions: { type: array, items: {} }
+        dependencies: { type: array, items: { type: string } }
+        assignee_1: { type: string }
+        assignee_2: { type: string }
+        notes: { type: string }
+        is_enabled: { type: boolean }
+        order_index: { type: integer, minimum: 0 }
+        latest_execution_status:
+          type: string
+          enum: [NOT EXECUTED, QUEUED, RUNNING, PASS, FAIL, BLOCKED, SKIPPED, ERROR]
+        latest_execution_case_id: { type: [string, 'null'], format: uuid }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TestCaseReviewSummary:
+      type: object
+      required: [decision, reviewed_by, reviewed_at, review_note]
+      properties:
+        decision: { type: string, enum: [approved, rejected] }
+        reviewed_by: { type: string, format: uuid }
+        reviewed_at: { type: string, format: date-time }
+        review_note: { type: string }
+
+    TestCaseObservationSummary:
+      type: object
+      required: [id, exploration_id, target_id, observation_type, observed_url, page_title, observed_at]
+      properties:
+        id: { type: string, format: uuid }
+        exploration_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        observation_type: { type: string }
+        observed_url: { type: string }
+        page_title: { type: string }
+        observed_at: { type: string, format: date-time }
+
+    TestCaseExecutionSummary:
+      type: object
+      required: [id, execution_job_id, status, actual_result, duration_ms, triggered_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        execution_job_id: { type: string, format: uuid }
+        status: { type: string, enum: [QUEUED, RUNNING, PASS, FAIL, BLOCKED, SKIPPED, ERROR] }
+        actual_result: { type: string }
+        duration_ms: { type: integer, minimum: 0 }
+        triggered_by: { type: string, format: uuid }
+        started_at: { type: [string, 'null'], format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+
+    TestCaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/TestCase'
+        - type: object
+          required: [feature_name, test_plan_title, executions_count, executions]
+          properties:
+            feature_name: { type: [string, 'null'] }
+            test_plan_title: { type: [string, 'null'] }
+            observation:
+              oneOf:
+                - $ref: '#/components/schemas/TestCaseObservationSummary'
+                - type: 'null'
+            latest_review:
+              oneOf:
+                - $ref: '#/components/schemas/TestCaseReviewSummary'
+                - type: 'null'
+            executions_count: { type: integer, minimum: 0 }
+            executions:
+              type: array
+              items: { $ref: '#/components/schemas/TestCaseExecutionSummary' }
+
+    TestCaseListSummary:
+      type: object
+      required: [classification_summary, execution_summary, review_summary]
+      properties:
+        classification_summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        execution_summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        review_summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+
+    PaginatedTestCases:
+      type: object
+      required: [items, summary, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TestCase' }
+        summary: { $ref: '#/components/schemas/TestCaseListSummary' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    TestPlan:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - ai_session_id
+        - title
+        - module
+        - scan_mode
+        - tools
+        - parameters
+        - plan_hash
+        - version
+        - status
+        - created_by
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        ai_session_id: { type: [string, 'null'], format: uuid }
+        title: { type: string }
+        module: { $ref: '#/components/schemas/ModuleType' }
+        scan_mode: { $ref: '#/components/schemas/ScanMode' }
+        tools: { type: array, items: { type: string } }
+        parameters: { type: object, additionalProperties: true }
+        plan_hash:
+          $ref: '#/components/schemas/SHA256Hex'
+          description: SHA-256 of RFC 8785 Canonical JSON over target, scope, plan, and linked test cases
+        version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [draft, ready, archived] }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PlanApprovalSummary:
+      type: object
+      required: [id, plan_version, plan_hash, status, executions_used, requested_at]
+      properties:
+        id: { type: string, format: uuid }
+        plan_version: { type: integer, minimum: 1 }
+        plan_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        status: { type: string, enum: [Draft, 'Pending Approval', Approved, Rejected, Invalidated, Expired] }
+        executions_used: { type: integer, minimum: 0, maximum: 1 }
+        requested_at: { type: string, format: date-time }
+        decided_at: { type: [string, 'null'], format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+        invalidated_at: { type: [string, 'null'], format: date-time }
+
+    PlanApprovalReadiness:
+      type: object
+      required: [ready_for_approval, plan_hash_matches_live_state, canonical_snapshot_hash, blocking_reasons]
+      properties:
+        ready_for_approval: { type: boolean }
+        plan_hash_matches_live_state: { type: boolean }
+        canonical_snapshot_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        active_approval_id: { type: [string, 'null'], format: uuid }
+        latest_approval:
+          oneOf:
+            - $ref: '#/components/schemas/PlanApprovalSummary'
+            - type: 'null'
+        blocking_reasons:
+          type: array
+          items: { type: string }
+
+    PlanTestCaseSnapshot:
+      type: object
+      required:
+        - id
+        - target_id
+        - test_case_code
+        - classification
+        - title
+        - objective
+        - source_type
+        - review_status
+        - priority
+        - preconditions
+        - test_data
+        - steps
+        - expected_result
+        - assertions
+        - dependencies
+        - is_enabled
+        - order_index
+      properties:
+        id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        test_case_code: { type: string }
+        classification: { type: string, enum: [Positive, Negative, Boundary] }
+        title: { type: string }
+        objective: { type: string }
+        source_type: { type: string, enum: [observed, ai_recommended, manual] }
+        review_status: { type: string, enum: [ai_suggested, approved, rejected] }
+        priority: { type: string, enum: [Critical, High, Medium, Low] }
+        preconditions: { type: string }
+        test_data: { type: object, additionalProperties: true }
+        steps: { type: array, items: {} }
+        expected_result: { type: string }
+        assertions: { type: array, items: {} }
+        dependencies: { type: array, items: { type: string } }
+        is_enabled: { type: boolean }
+        order_index: { type: integer, minimum: 0 }
+
+    TestPlanDetail:
+      allOf:
+        - $ref: '#/components/schemas/TestPlan'
+        - type: object
+          required: [target, scope, canonical_snapshot, test_cases, approval_readiness]
+          properties:
+            target: { type: object, additionalProperties: true }
+            scope: { type: object, additionalProperties: true }
+            canonical_snapshot: { type: object, additionalProperties: true }
+            test_cases:
+              type: array
+              items: { $ref: '#/components/schemas/PlanTestCaseSnapshot' }
+            approval_readiness: { $ref: '#/components/schemas/PlanApprovalReadiness' }
+
+    UpdateTestPlanRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 3, maxLength: 200 }
+        scan_mode: { $ref: '#/components/schemas/ScanMode' }
+        tools: { type: array, items: { type: string }, minItems: 1 }
+        parameters: { type: object, additionalProperties: true }
+        test_case_ids:
+          type: array
+          items: { type: string, format: uuid }
+        status: { type: string, enum: [draft, ready, archived] }
+
+    TestPlanUpdateResponse:
+      type: object
+      required: [test_plan, invalidated_approval_ids]
+      properties:
+        test_plan: { $ref: '#/components/schemas/TestPlanDetail' }
+        invalidated_approval_ids:
+          type: array
+          items: { type: string, format: uuid }
+
+    PaginatedTestPlans:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TestPlan' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    CreateAISessionRequest:
+      type: object
+      required: [session_purpose, title]
+      additionalProperties: false
+      properties:
+        project_id: { type: [string, 'null'], format: uuid }
+        session_purpose:
+          type: string
+          enum: [assistant_chat, test_planning, result_analysis, source_audit, report_generation]
+        title: { type: string, minLength: 2, maxLength: 200 }
+        privacy_mode: { type: string, enum: [standard, local_only], default: standard }
+
+    AISession:
+      type: object
+      required: [id, user_id, session_purpose, title, privacy_mode, total_tokens_in, total_tokens_out, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: [string, 'null'], format: uuid }
+        user_id: { type: string, format: uuid }
+        session_purpose: { type: string }
+        title: { type: string }
+        privacy_mode: { type: string, enum: [standard, local_only] }
+        total_tokens_in: { type: integer, minimum: 0 }
+        total_tokens_out: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+
+    AIMessage:
+      type: object
+      required: [id, session_id, role, content, referenced_evidence_ids, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        role: { type: string, enum: [user, assistant, system, agent] }
+        agent_name: { type: [string, 'null'] }
+        provider_used: { type: [string, 'null'] }
+        model_used: { type: [string, 'null'] }
+        content: { type: string }
+        referenced_evidence_ids:
+          type: array
+          items: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+
+    AISessionDetail:
+      allOf:
+        - $ref: '#/components/schemas/AISession'
+        - type: object
+          required: [messages]
+          properties:
+            messages:
+              type: array
+              items: { $ref: '#/components/schemas/AIMessage' }
+
+    PaginatedAISessions:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AISession' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    SendAIMessageRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content: { type: string, minLength: 1, maxLength: 16000 }
+        agent_hint:
+          type: string
+          enum: [orchestrator, qa_agent, automation_agent, security_agent, source_audit_agent, reporting_agent]
+
+    AIMessageResponse:
+      type: object
+      required: [message, degraded_mode]
+      properties:
+        message: { $ref: '#/components/schemas/AIMessage' }
+        degraded_mode: { type: boolean }
+
+    AIGeneratePlanRequest:
+      type: object
+      required: [target_id, module, objective]
+      additionalProperties: false
+      properties:
+        target_id: { type: string, format: uuid }
+        module: { $ref: '#/components/schemas/ModuleType' }
+        objective: { type: string, minLength: 5, maxLength: 4000 }
+        preferred_privacy: { type: string, enum: [standard, local_only], default: standard }
+
+    AIGeneratePlanResponse:
+      type: object
+      required: [session_id, draft_test_plan, approval_status, routing_info]
+      properties:
+        session_id: { type: string, format: uuid }
+        draft_test_plan: { $ref: '#/components/schemas/TestPlanDetail' }
+        approval_status: { type: string, const: Draft }
+        routing_info:
+          type: object
+          required: [provider, model, degraded_mode]
+          properties:
+            provider: { type: string }
+            model: { type: string }
+            degraded_mode: { type: boolean }
+
+    AIAnalyzeExecutionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        focus: { type: string, maxLength: 1000 }
+
+    AIAnalyzeExecutionResponse:
+      type: object
+      required: [session_id, execution_id, summary, referenced_evidence_ids, degraded_mode]
+      properties:
+        session_id: { type: string, format: uuid }
+        execution_id: { type: string, format: uuid }
+        summary: { type: string }
+        referenced_evidence_ids:
+          type: array
+          items: { type: string, format: uuid }
+        degraded_mode: { type: boolean }
+
+    ApprovalStatus:
+      type: string
+      enum: ['Draft', 'Pending Approval', 'Approved', 'Rejected', 'Invalidated', 'Expired']
+
+    EffectiveApprovalState:
+      type: string
+      enum: ['Draft', 'Pending Approval', 'Approved', 'Rejected', 'Invalidated', 'Expired', 'Consumed']
+
+    Approval:
+      type: object
+      required:
+        - id
+        - project_id
+        - test_plan_id
+        - plan_version
+        - plan_hash
+        - plan_snapshot
+        - status
+        - effective_state
+        - is_consumed
+        - is_expired
+        - requested_by
+        - max_executions
+        - executions_used
+        - requested_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        test_plan_id: { type: string, format: uuid }
+        plan_version: { type: integer, minimum: 1 }
+        plan_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        plan_snapshot: { type: object, additionalProperties: true }
+        status: { $ref: '#/components/schemas/ApprovalStatus' }
+        effective_state: { $ref: '#/components/schemas/EffectiveApprovalState' }
+        is_consumed: { type: boolean }
+        is_expired: { type: boolean }
+        requested_by: { type: string, format: uuid }
+        decided_by: { type: [string, 'null'], format: uuid }
+        decision_note: { type: string }
+        max_executions: { type: integer, const: 1 }
+        executions_used: { type: integer, minimum: 0, maximum: 1 }
+        requested_at: { type: string, format: date-time }
+        decided_at: { type: [string, 'null'], format: date-time }
+        expires_at: { type: [string, 'null'], format: date-time }
+        invalidated_at: { type: [string, 'null'], format: date-time }
+        invalidation_reason: { type: [string, 'null'] }
+
+    PaginatedApprovals:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Approval' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    ApproveRequest:
+      type: object
+      required: [expected_plan_hash]
+      additionalProperties: false
+      properties:
+        expected_plan_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        decision_note: { type: string, maxLength: 1000, default: '' }
+
+    RejectRequest:
+      type: object
+      required: [decision_note]
+      additionalProperties: false
+      properties:
+        decision_note: { type: string, minLength: 3, maxLength: 1000 }
+
+    ExecutionJobStatus:
+      type: string
+      enum: [Queued, Validating, Running, Collecting, Analyzing, Completed, Failed, TimedOut, Cancelled]
+
+    ExecutionOutcome:
+      type: string
+      enum: [Passed, Failed, Skipped, Error]
+
+    FailureClassification:
+      type: [string, 'null']
+      enum:
+        - infra_startup_failure
+        - scope_violation
+        - timeout
+        - assertion_failure
+        - target_unreachable
+        - cancelled
+        - worker_crash
+        - null
+
+    ExecuteApprovalRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        idempotency_key: { type: string, format: uuid }
+
+    ExecutionQueuedResponse:
+      type: object
+      required: [execution_id, attempt_number, status, verified_plan_hash]
+      properties:
+        execution_id: { type: string, format: uuid }
+        attempt_number: { type: integer, const: 1 }
+        status: { type: string, const: Queued }
+        verified_plan_hash: { $ref: '#/components/schemas/SHA256Hex' }
+
+    RetryExecutionRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500 }
+
+    RetryQueuedResponse:
+      type: object
+      required: [execution_id, parent_execution_id, attempt_number, status]
+      properties:
+        execution_id: { type: string, format: uuid }
+        parent_execution_id: { type: string, format: uuid }
+        attempt_number: { type: integer, const: 2 }
+        status: { type: string, const: Queued }
+
+    ExecutionJob:
+      type: object
+      required:
+        - id
+        - attempt_number
+        - project_id
+        - test_plan_id
+        - approval_id
+        - verified_plan_hash
+        - target_contacted
+        - module
+        - worker_type
+        - status
+        - timeout_seconds
+        - queued_at
+      properties:
+        id: { type: string, format: uuid }
+        parent_execution_id: { type: [string, 'null'], format: uuid }
+        attempt_number: { type: integer, minimum: 1, maximum: 2 }
+        project_id: { type: string, format: uuid }
+        test_plan_id: { type: string, format: uuid }
+        approval_id: { type: string, format: uuid }
+        verified_plan_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        target_contacted: { type: boolean }
+        module: { $ref: '#/components/schemas/ModuleType' }
+        worker_type: { type: string, enum: [playwright, zap, nuclei, source_audit] }
+        status: { $ref: '#/components/schemas/ExecutionJobStatus' }
+        worker_id: { type: [string, 'null'] }
+        last_heartbeat_at: { type: [string, 'null'], format: date-time }
+        failure_classification: { $ref: '#/components/schemas/FailureClassification' }
+        timeout_seconds: { type: integer, minimum: 30, maximum: 3600 }
+        error_message: { type: [string, 'null'] }
+        queued_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+
+    ExecutionResult:
+      type: object
+      required: [id, execution_job_id, outcome, summary_metrics, ai_summary, duration_ms, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        execution_job_id: { type: string, format: uuid }
+        outcome: { $ref: '#/components/schemas/ExecutionOutcome' }
+        summary_metrics: { type: object, additionalProperties: true }
+        ai_analysis_session_id: { type: [string, 'null'], format: uuid }
+        ai_summary: { type: string }
+        duration_ms: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+
+    ExecutionDetail:
+      allOf:
+        - $ref: '#/components/schemas/ExecutionJob'
+        - type: object
+          properties:
+            result:
+              oneOf:
+                - $ref: '#/components/schemas/ExecutionResult'
+                - type: 'null'
+
+    PaginatedExecutions:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ExecutionJob' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    SSEReplayMode:
+      type: string
+      enum: [incremental_replay, snapshot_on_reconnect]
+
+    ExecutionSSEStatusEvent:
+      type: object
+      required: [execution_id, status, replay_mode, execution, observed_at, stream_terminated]
+      properties:
+        execution_id: { type: string, format: uuid }
+        sequence_id: { type: integer, minimum: 1 }
+        status: { $ref: '#/components/schemas/ExecutionJobStatus' }
+        phase: { type: [string, 'null'] }
+        replay_mode: { $ref: '#/components/schemas/SSEReplayMode' }
+        execution: { $ref: '#/components/schemas/ExecutionJob' }
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/ExecutionResult'
+            - type: 'null'
+        observed_at: { type: string, format: date-time }
+        stream_terminated: { type: boolean }
+
+    ExecutionSSELogEvent:
+      type: object
+      required: [execution_id, sequence_id, stream, level, message, timestamp]
+      properties:
+        execution_id: { type: string, format: uuid }
+        sequence_id: { type: integer, minimum: 1 }
+        stream: { type: string, enum: [stdout, stderr, worker] }
+        level: { type: string, enum: [debug, info, warn, error] }
+        message:
+          type: string
+          maxLength: 4096
+          description: Secret-redacted, line-bounded execution log entry
+        timestamp: { type: string, format: date-time }
+
+    ExecutionSSEMetricEvent:
+      type: object
+      required: [execution_id, sequence_id, passed, failed, skipped, error, findings_count, duration_ms, timestamp]
+      properties:
+        execution_id: { type: string, format: uuid }
+        sequence_id: { type: integer, minimum: 1 }
+        passed: { type: integer, minimum: 0 }
+        failed: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        error: { type: integer, minimum: 0 }
+        findings_count: { type: integer, minimum: 0 }
+        duration_ms: { type: integer, minimum: 0 }
+        timestamp: { type: string, format: date-time }
+
+    ExecutionSSEHeartbeatEvent:
+      type: object
+      required: [execution_id, status, timestamp]
+      properties:
+        execution_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ExecutionJobStatus' }
+        timestamp: { type: string, format: date-time }
+
+    ExecutionSSEEventEnvelope:
+      oneOf:
+        - $ref: '#/components/schemas/ExecutionSSEStatusEvent'
+        - $ref: '#/components/schemas/ExecutionSSELogEvent'
+        - $ref: '#/components/schemas/ExecutionSSEMetricEvent'
+        - $ref: '#/components/schemas/ExecutionSSEHeartbeatEvent'
+
+    BrowserStreamStatus:
+      type: string
+      enum: [inactive, streaming, closed]
+
+    BrowserSession:
+      type: object
+      required: [id, execution_job_id, browser_name, browser_version, viewport, stream_status, frames_emitted, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        execution_job_id: { type: string, format: uuid }
+        browser_name: { type: string }
+        browser_version: { type: string }
+        viewport: { type: string, pattern: '^[0-9]+x[0-9]+$' }
+        stream_status: { $ref: '#/components/schemas/BrowserStreamStatus' }
+        frames_emitted: { type: integer, minimum: 0 }
+        last_frame_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        closed_at: { type: [string, 'null'], format: date-time }
+
+    ExecutionStepStatus:
+      type: string
+      enum: [PASS, FAIL, BLOCKED, SKIPPED, ERROR]
+
+    ExecutionStepResult:
+      type: object
+      required: [id, project_id, test_case_execution_id, step_index, action, target_locator, status, actual_output, duration_ms, executed_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        test_case_execution_id: { type: string, format: uuid }
+        step_index: { type: integer, minimum: 1 }
+        action: { type: string }
+        target_locator: { type: string }
+        status: { $ref: '#/components/schemas/ExecutionStepStatus' }
+        actual_output: { type: string }
+        error_message: { type: [string, 'null'] }
+        screenshot_evidence_id: { type: [string, 'null'], format: uuid }
+        duration_ms: { type: integer, minimum: 0 }
+        executed_at: { type: string, format: date-time }
+
+    TestCaseExecutionWithSteps:
+      allOf:
+        - $ref: '#/components/schemas/TestCaseExecutionSummary'
+        - type: object
+          required: [project_id, test_case_id, expected_result, assertion_summary, browser_version, os_environment, steps]
+          properties:
+            project_id: { type: string, format: uuid }
+            test_case_id: { type: string, format: uuid }
+            test_case_code: { type: [string, 'null'] }
+            test_case_title: { type: [string, 'null'] }
+            expected_result: { type: string }
+            assertion_summary: { type: object, additionalProperties: true }
+            browser_version: { type: string }
+            os_environment: { type: string }
+            steps:
+              type: array
+              items: { $ref: '#/components/schemas/ExecutionStepResult' }
+
+    ExecutionStepsResponse:
+      type: object
+      required: [execution_id, status, items]
+      properties:
+        execution_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ExecutionJobStatus' }
+        browser_session:
+          oneOf:
+            - $ref: '#/components/schemas/BrowserSession'
+            - type: 'null'
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TestCaseExecutionWithSteps' }
+
+    LiveStreamMessageType:
+      type: string
+      enum: [session, status, step, log, metric, frame_meta, completed, error]
+
+    LiveStreamStepTelemetry:
+      type: object
+      required: [test_case_id, step_index, action, target_locator, status, actual_output, duration_ms, timestamp]
+      properties:
+        test_case_id: { type: string, format: uuid }
+        step_index: { type: integer, minimum: 1 }
+        action: { type: string }
+        target_locator: { type: string }
+        status: { $ref: '#/components/schemas/ExecutionStepStatus' }
+        actual_output: { type: string }
+        error_message: { type: [string, 'null'] }
+        duration_ms: { type: integer, minimum: 0 }
+        timestamp: { type: string, format: date-time }
+
+    LiveStreamServerMessage:
+      type: object
+      required: [type, execution_id, timestamp]
+      properties:
+        type: { $ref: '#/components/schemas/LiveStreamMessageType' }
+        execution_id: { type: string, format: uuid }
+        sequence_id: { type: integer, minimum: 1 }
+        replay_mode: { $ref: '#/components/schemas/SSEReplayMode' }
+        execution: { $ref: '#/components/schemas/ExecutionJob' }
+        browser_session:
+          oneOf:
+            - $ref: '#/components/schemas/BrowserSession'
+            - type: 'null'
+        step: { $ref: '#/components/schemas/LiveStreamStepTelemetry' }
+        log: { $ref: '#/components/schemas/ExecutionSSELogEvent' }
+        metric: { $ref: '#/components/schemas/ExecutionSSEMetricEvent' }
+        frame_sequence: { type: integer, minimum: 1 }
+        frame_timestamp: { type: string, format: date-time }
+        stream_terminated: { type: boolean }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+        timestamp: { type: string, format: date-time }
+
+    TriageStatus:
+      type: string
+      enum: [open, triaged, resolved, false_positive]
+
+    DefectPriority:
+      type: string
+      enum: [Blocker, High, Medium, Low]
+
+    SeverityLevel:
+      type: string
+      enum: [Critical, High, Medium, Low, Informational]
+
+    SecurityFindingStatus:
+      type: string
+      enum: [open, confirmed, mitigated, accepted_risk, false_positive]
+
+    AuditVerdict:
+      type: string
+      enum: [confirmed, needs_validation, rejected]
+
+    DefectType:
+      type: string
+      enum: [ui, navigation, form, validation, api, assertion, runtime_error]
+
+    SecurityConfidence:
+      type: string
+      enum: [Confirmed, High, Medium, Low, FalsePositive]
+
+    SourceAuditCategory:
+      type: string
+      enum: [risky_pattern, security_config, hardcoded_secret, dependency_risk, boundary_violation]
+
+    UpdateTriageStatusRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: { $ref: '#/components/schemas/TriageStatus' }
+        triage_note: { type: string, maxLength: 2000 }
+
+    CreateDefectRequest:
+      type: object
+      required: [title, defect_type]
+      additionalProperties: false
+      properties:
+        execution_result_id: { type: [string, 'null'], format: uuid }
+        test_case_id: { type: [string, 'null'], format: uuid }
+        test_case_execution_id: { type: [string, 'null'], format: uuid }
+        title: { type: string, minLength: 3, maxLength: 250 }
+        description: { type: string, maxLength: 4000, default: '' }
+        defect_type: { $ref: '#/components/schemas/DefectType' }
+        priority: { $ref: '#/components/schemas/DefectPriority', default: High }
+        expected_behavior: { type: string, maxLength: 4000, default: '' }
+        actual_behavior: { type: string, maxLength: 4000, default: '' }
+        step_index: { type: [integer, 'null'], minimum: 1 }
+        triage_note: { type: string, maxLength: 2000, default: '' }
+
+    UpdateDefectRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status: { $ref: '#/components/schemas/TriageStatus' }
+        priority: { $ref: '#/components/schemas/DefectPriority' }
+        defect_type: { $ref: '#/components/schemas/DefectType' }
+        title: { type: string, minLength: 3, maxLength: 250 }
+        description: { type: string, maxLength: 4000 }
+        expected_behavior: { type: string, maxLength: 4000 }
+        actual_behavior: { type: string, maxLength: 4000 }
+        triage_note: { type: string, maxLength: 2000 }
+
+    UpdateSecurityFindingRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status: { $ref: '#/components/schemas/SecurityFindingStatus' }
+        confidence: { $ref: '#/components/schemas/SecurityConfidence' }
+        triage_note: { type: string, maxLength: 2000 }
+
+    LinkEvidenceRequest:
+      type: object
+      required: [related_finding_type, related_finding_id]
+      additionalProperties: false
+      properties:
+        related_finding_type: { type: string, enum: [defect, security_finding, source_audit_finding] }
+        related_finding_id: { type: string, format: uuid }
+
+    Defect:
+      type: object
+      required: [id, project_id, source_type, title, description, defect_type, priority, status, triage_note, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        execution_result_id: { type: [string, 'null'], format: uuid }
+        test_case_id: { type: [string, 'null'], format: uuid }
+        test_case_execution_id: { type: [string, 'null'], format: uuid }
+        source_type: { type: string, enum: [automated, manual] }
+        title: { type: string }
+        description: { type: string }
+        defect_type: { $ref: '#/components/schemas/DefectType' }
+        priority: { $ref: '#/components/schemas/DefectPriority' }
+        expected_behavior: { type: string }
+        actual_behavior: { type: string }
+        step_index: { type: [integer, 'null'], minimum: 1 }
+        status: { $ref: '#/components/schemas/TriageStatus' }
+        triage_note: { type: string }
+        ai_recommendation: { type: string }
+        created_by: { type: [string, 'null'], format: uuid }
+        updated_by: { type: [string, 'null'], format: uuid }
+        triaged_at: { type: [string, 'null'], format: date-time }
+        resolved_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DefectDetail:
+      allOf:
+        - $ref: '#/components/schemas/Defect'
+        - type: object
+          required: [evidence]
+          properties:
+            test_case_code: { type: [string, 'null'] }
+            test_case_title: { type: [string, 'null'] }
+            evidence:
+              type: array
+              items: { $ref: '#/components/schemas/EvidenceItem' }
+
+    PaginatedDefects:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Defect' }
+        summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    SecurityFinding:
+      type: object
+      required:
+        - id
+        - project_id
+        - execution_result_id
+        - tool_source
+        - rule_or_template_id
+        - title
+        - severity
+        - confidence
+        - affected_url
+        - status
+        - triage_note
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        execution_result_id: { type: string, format: uuid }
+        tool_source: { type: string, enum: [zap, nuclei] }
+        rule_or_template_id: { type: string }
+        title: { type: string }
+        description: { type: string }
+        severity: { $ref: '#/components/schemas/SeverityLevel' }
+        confidence: { $ref: '#/components/schemas/SecurityConfidence' }
+        cwe_id: { type: [string, 'null'] }
+        owasp_category: { type: [string, 'null'] }
+        affected_url: { type: string }
+        http_method: { type: [string, 'null'] }
+        affected_parameter: { type: [string, 'null'] }
+        evidence_snippet: { type: string }
+        remediation: { type: string }
+        status: { $ref: '#/components/schemas/SecurityFindingStatus' }
+        triage_note: { type: string }
+        fingerprint: { type: [string, 'null'], pattern: '^[a-f0-9]{64}$' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SecurityFindingDetail:
+      allOf:
+        - $ref: '#/components/schemas/SecurityFinding'
+        - type: object
+          required: [evidence]
+          properties:
+            evidence:
+              type: array
+              items: { $ref: '#/components/schemas/EvidenceItem' }
+
+    PaginatedSecurityFindings:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SecurityFinding' }
+        summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    SourceAuditFinding:
+      type: object
+      required:
+        - id
+        - project_id
+        - execution_result_id
+        - commit_sha
+        - analyzer_source
+        - finding_category
+        - verdict
+        - title
+        - rationale
+        - file_path
+        - status
+        - triage_note
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        execution_result_id: { type: string, format: uuid }
+        target_id: { type: [string, 'null'], format: uuid }
+        commit_sha: { type: string, pattern: '^[a-f0-9]{40}$' }
+        analyzer_source: { type: string }
+        finding_category: { $ref: '#/components/schemas/SourceAuditCategory' }
+        verdict: { $ref: '#/components/schemas/AuditVerdict' }
+        severity:
+          oneOf:
+            - $ref: '#/components/schemas/SeverityLevel'
+            - type: 'null'
+          description: Must be null when verdict is needs_validation
+        title: { type: string }
+        rationale: { type: string }
+        file_path: { type: string }
+        line_start: { type: [integer, 'null'], minimum: 1 }
+        line_end: { type: [integer, 'null'], minimum: 1 }
+        code_snippet_redacted: { type: string }
+        remediation: { type: string }
+        status: { $ref: '#/components/schemas/TriageStatus' }
+        triage_note: { type: string }
+        fingerprint: { type: [string, 'null'], pattern: '^[a-f0-9]{64}$' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SourceAuditFindingDetail:
+      allOf:
+        - $ref: '#/components/schemas/SourceAuditFinding'
+        - type: object
+          required: [evidence]
+          properties:
+            target_name: { type: [string, 'null'] }
+            repo_url: { type: [string, 'null'] }
+            evidence:
+              type: array
+              items: { $ref: '#/components/schemas/EvidenceItem' }
+
+    PaginatedSourceAuditFindings:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SourceAuditFinding' }
+        summary:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    EvidenceType:
+      type: string
+      enum:
+        - screenshot
+        - video
+        - console_log
+        - network_har
+        - execution_log
+        - playwright_trace
+        - dom_snapshot
+        - exploration_log
+        - zap_report
+        - nuclei_jsonl
+        - static_scan_json
+        - audit_ledger
+
+    EvidenceItem:
+      type: object
+      required: [id, execution_result_id, evidence_type, file_name, mime_type, size_bytes, sha256_digest, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        execution_result_id: { type: string, format: uuid }
+        evidence_type:
+          $ref: '#/components/schemas/EvidenceType'
+        file_name: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer, minimum: 0 }
+        sha256_digest: { $ref: '#/components/schemas/SHA256Hex' }
+        related_finding_type: { type: [string, 'null'], enum: [defect, security_finding, source_audit_finding, null] }
+        related_finding_id: { type: [string, 'null'], format: uuid }
+        created_at: { type: string, format: date-time }
+
+    WorkerTokenRenewResponse:
+      type: object
+      required: [token, expires_at, expires_in]
+      properties:
+        token: { type: string }
+        expires_at: { type: string, format: date-time }
+        expires_in: { type: integer, minimum: 1 }
+
+    StagedEvidenceResponse:
+      type: object
+      required: [execution_id, evidence_type, relative_path, file_name, mime_type, size_bytes, sha256_digest, staged_at]
+      properties:
+        execution_id: { type: string, format: uuid }
+        evidence_type: { $ref: '#/components/schemas/EvidenceType' }
+        relative_path: { type: string }
+        file_name: { type: string }
+        mime_type: { type: string }
+        size_bytes: { type: integer, minimum: 0 }
+        sha256_digest: { $ref: '#/components/schemas/SHA256Hex' }
+        staged_at: { type: string, format: date-time }
+
+    WorkerArtifactDeclaration:
+      type: object
+      required: [evidence_type, relative_path, mime_type]
+      additionalProperties: false
+      properties:
+        evidence_type: { $ref: '#/components/schemas/EvidenceType' }
+        relative_path: { type: string }
+        mime_type: { type: string }
+
+    WorkerResultSubmissionRequest:
+      type: object
+      required: [schema_version, execution_id, outcome, duration_ms, metrics, items, artifacts]
+      additionalProperties: false
+      properties:
+        schema_version: { type: string, const: '1.0' }
+        execution_id: { type: string, format: uuid }
+        outcome: { $ref: '#/components/schemas/ExecutionOutcome' }
+        duration_ms: { type: integer, minimum: 0 }
+        metrics: { type: object, additionalProperties: true }
+        items:
+          type: array
+          items: { type: object, additionalProperties: true }
+        artifacts:
+          type: array
+          items: { $ref: '#/components/schemas/WorkerArtifactDeclaration' }
+        failure_classification: { $ref: '#/components/schemas/FailureClassification' }
+        error_detail: { type: [string, 'null'] }
+
+    WorkerResultIngestResponse:
+      type: object
+      required: [idempotent, job, result, evidence_count, test_case_executions_count, payload_sha256]
+      properties:
+        idempotent: { type: boolean }
+        job: { $ref: '#/components/schemas/ExecutionJob' }
+        result: { $ref: '#/components/schemas/ExecutionResult' }
+        evidence_count: { type: integer, minimum: 0 }
+        test_case_executions_count: { type: integer, minimum: 0 }
+        payload_sha256: { $ref: '#/components/schemas/SHA256Hex' }
+
+    CreateReportRequest:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 3, maxLength: 200 }
+        included_execution_ids:
+          type: array
+          minItems: 0
+          maxItems: 100
+          default: []
+          items: { type: string, format: uuid }
+
+    Report:
+      type: object
+      required:
+        - id
+        - project_id
+        - title
+        - included_execution_ids
+        - summary_stats
+        - executive_summary
+        - report_body_markdown
+        - generated_by
+        - created_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        title: { type: string }
+        included_execution_ids:
+          type: array
+          items: { type: string, format: uuid }
+        summary_stats: { type: object, additionalProperties: true }
+        executive_summary: { type: string }
+        report_body_markdown: { type: string }
+        ai_session_id: { type: [string, 'null'], format: uuid }
+        generated_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+
+    PaginatedReports:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Report' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    AIModelConfig:
+      type: object
+      required:
+        - id
+        - name
+        - provider_type
+        - adapter_kind
+        - base_url
+        - model_id
+        - has_api_key
+        - api_key_masked
+        - max_context_tokens
+        - temperature
+        - routing_tasks
+        - connection_status
+        - last_latency_ms
+        - last_error
+        - last_tested_at
+        - is_default
+        - is_enabled
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        provider_type: { type: string, enum: [cloud, local] }
+        adapter_kind:
+          type: string
+          enum: [gemini, openai, anthropic, deepseek, nvidia_build, openai_compat, ollama, lmstudio, vllm]
+        base_url: { type: string, format: uri }
+        model_id: { type: string }
+        has_api_key: { type: boolean }
+        api_key_masked: { type: [string, 'null'], example: '****abcd' }
+        max_context_tokens: { type: integer, minimum: 512, maximum: 2000000 }
+        temperature: { type: [number, 'null'], minimum: 0, maximum: 2 }
+        routing_tasks: { type: array, items: { type: string } }
+        connection_status:
+          type: string
+          enum: [not_tested, connected, auth_failed, invalid_model, timeout, unavailable, config_invalid]
+        last_latency_ms: { type: [integer, 'null'], minimum: 0 }
+        last_error: { type: [string, 'null'] }
+        last_tested_at: { type: [string, 'null'], format: date-time }
+        is_default: { type: boolean }
+        is_enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreateAIModelConfigRequest:
+      type: object
+      required: [name, adapter_kind, model_id]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        provider_type: { type: string, enum: [cloud, local] }
+        adapter_kind:
+          type: string
+          enum: [gemini, openai, anthropic, deepseek, nvidia_build, openai_compat, ollama, lmstudio, vllm]
+        base_url: { type: string, format: uri }
+        model_id: { type: string, minLength: 1, maxLength: 120 }
+        api_key: { type: string }
+        max_context_tokens: { type: integer, minimum: 512, maximum: 2000000 }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        routing_tasks: { type: array, items: { type: string } }
+        is_default: { type: boolean }
+        is_enabled: { type: boolean }
+
+    UpdateAIModelConfigRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        base_url: { type: string, format: uri }
+        model_id: { type: string, minLength: 1, maxLength: 120 }
+        api_key: { type: string }
+        clear_api_key: { type: boolean }
+        max_context_tokens: { type: integer, minimum: 512, maximum: 2000000 }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        clear_temperature: { type: boolean }
+        routing_tasks: { type: array, items: { type: string } }
+        is_default: { type: boolean }
+        is_enabled: { type: boolean }
+
+    TestAIModelResponse:
+      type: object
+      required:
+        - config_id
+        - reachable
+        - connection_status
+        - provider_type
+        - adapter_kind
+        - model_id
+        - latency_ms
+        - detail
+        - available_models
+        - tested_at
+        - config
+      properties:
+        config_id: { type: string, format: uuid }
+        reachable: { type: boolean }
+        connection_status:
+          type: string
+          enum: [not_tested, connected, auth_failed, invalid_model, timeout, unavailable, config_invalid]
+        provider_type: { type: string, enum: [cloud, local] }
+        adapter_kind:
+          type: string
+          enum: [gemini, openai, anthropic, deepseek, nvidia_build, openai_compat, ollama, lmstudio, vllm]
+        model_id: { type: string }
+        latency_ms: { type: integer, minimum: 0 }
+        detail: { type: string }
+        available_models: { type: array, items: { type: string } }
+        tested_at: { type: string, format: date-time }
+        config: { $ref: '#/components/schemas/AIModelConfig' }
+
+    GovernanceSettings:
+      type: object
+      required:
+        - approval_ttl_hours
+        - max_executions_per_approval
+        - evidence_retention_days
+        - repo_max_size_mb
+        - repo_max_extracted_mb
+        - repo_max_file_count
+        - max_concurrent_heavy_workers
+        - max_concurrent_workers
+      additionalProperties: false
+      properties:
+        approval_ttl_hours: { type: integer, const: 24 }
+        max_executions_per_approval: { type: integer, const: 1 }
+        evidence_retention_days: { type: integer, minimum: 1, maximum: 365, default: 30 }
+        repo_max_size_mb: { type: integer, minimum: 1, maximum: 100, default: 100 }
+        repo_max_extracted_mb: { type: integer, minimum: 1, maximum: 250, default: 250 }
+        repo_max_file_count: { type: integer, minimum: 1, maximum: 15000, default: 15000 }
+        max_concurrent_heavy_workers: { type: integer, minimum: 1, maximum: 2, default: 1 }
+        max_concurrent_workers: { type: integer, minimum: 1, maximum: 4, default: 2 }
+
+    AuditLogEntry:
+      type: object
+      required: [id, event_type, entity_type, entity_id, metadata, entry_hash, created_at]
+      properties:
+        id: { type: integer }
+        actor_id: { type: [string, 'null'], format: uuid }
+        actor_ip: { type: [string, 'null'] }
+        event_type: { type: string }
+        entity_type: { type: string }
+        entity_id: { type: string }
+        project_id: { type: [string, 'null'], format: uuid }
+        metadata: { type: object, additionalProperties: true }
+        prev_hash: { type: [string, 'null'], pattern: '^[a-f0-9]{64}$' }
+        entry_hash: { $ref: '#/components/schemas/SHA256Hex' }
+        created_at: { type: string, format: date-time }
+
+    PaginatedAuditLogs:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditLogEntry' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    ExplorationStatus:
+      type: string
+      enum: [QUEUED, RUNNING, COMPLETED, BLOCKED, FAILED]
+
+    ExplorationObservationType:
+      type: string
+      enum: [route, nav, form, auth_flow, register_flow, validation, interactive_element, barrier]
+
+    Exploration:
+      type: object
+      required:
+        - id
+        - project_id
+        - target_id
+        - execution_job_id
+        - status
+        - pages_visited
+        - forms_detected
+        - summary
+        - blocked_reason
+        - created_by
+        - started_at
+        - finished_at
+        - created_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        target_id: { type: string, format: uuid }
+        execution_job_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ExplorationStatus' }
+        pages_visited: { type: integer, minimum: 0 }
+        forms_detected: { type: integer, minimum: 0 }
+        summary: { type: string }
+        blocked_reason: { type: [string, 'null'] }
+        created_by: { type: string, format: uuid }
+        started_at: { type: [string, 'null'], format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+
+    ExplorationDetail:
+      allOf:
+        - $ref: '#/components/schemas/Exploration'
+        - type: object
+          required: [observations_count, observation_summary]
+          properties:
+            observations_count: { type: integer, minimum: 0 }
+            observation_summary:
+              type: object
+              additionalProperties:
+                type: integer
+                minimum: 0
+
+    ExplorationObservation:
+      type: object
+      required:
+        - id
+        - project_id
+        - exploration_id
+        - observation_type
+        - observed_url
+        - page_title
+        - dom_selector_candidates
+        - form_fields
+        - observation_notes
+        - screenshot_evidence_id
+        - dom_snapshot_evidence_id
+        - observed_at
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        exploration_id: { type: string, format: uuid }
+        observation_type: { $ref: '#/components/schemas/ExplorationObservationType' }
+        observed_url: { type: string }
+        page_title: { type: string, maxLength: 250 }
+        dom_selector_candidates:
+          type: array
+          items: {}
+        form_fields:
+          type: array
+          items: {}
+        observation_notes: { type: string }
+        screenshot_evidence_id: { type: [string, 'null'], format: uuid }
+        dom_snapshot_evidence_id: { type: [string, 'null'], format: uuid }
+        observed_at: { type: string, format: date-time }
+
+    PaginatedExplorations:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Exploration' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }
+
+    PaginatedExplorationObservations:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ExplorationObservation' }
+        pagination: { $ref: '#/components/schemas/PaginationMeta' }

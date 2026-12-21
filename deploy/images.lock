@@ -1,0 +1,50 @@
+# SENTRIQ — Locked Container Image Digests (Verified Phase 0 — 2026-12-08)
+# Never use unpinned :latest tags in worker runtime execution.
+
+[images.postgres]
+repository = "docker.io/library/postgres"
+tag = "16-alpine"
+digest = "sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+role = "database"
+
+[images.playwright]
+repository = "mcr.microsoft.com/playwright"
+tag = "v1.65.2-noble"
+digest = "sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5"
+role = "automation-worker-and-pdf-base"
+
+[images.automation_playwright]
+repository = "sentriq/automation-playwright"
+tag = "0.1.0"
+digest = "sha256:b8751cb62e8cecf3a2fe61ef49823915553768a3451152b70ebe522e6ff96392"
+role = "automation-playwright-worker"
+
+[images.zaproxy]
+repository = "ghcr.io/zaproxy/zaproxy"
+tag = "2.17.1"
+digest = "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+role = "dast-zap-worker"
+
+[images.nuclei]
+repository = "docker.io/projectdiscovery/nuclei"
+tag = "v3.11.1"
+digest = "sha256:582d5546902e67052097cb2d07296c642d50a1afc5e44623cb038845df9a32eb"
+role = "dast-nuclei-worker"
+
+[images.semgrep]
+repository = "docker.io/semgrep/semgrep"
+tag = "1.188.0"
+digest = "sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
+role = "source-audit-sast"
+
+[images.gitleaks]
+repository = "ghcr.io/gitleaks/gitleaks"
+tag = "v8.30.1"
+digest = "sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+role = "source-audit-secrets"
+
+[images.egress_proxy]
+repository = "sentriq/egress-proxy"
+tag = "0.1.0"
+digest = "sha256:acf2b8e4232df41c90efadbf413b232466addeb195b34186611ab318b2503a1d"
+role = "controlled-egress-proxy"

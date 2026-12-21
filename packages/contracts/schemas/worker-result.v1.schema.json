@@ -1,0 +1,559 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/worker-result.v1.schema.json",
+  "title": "SENTRIQ Worker Execution Result (v1)",
+  "description": "Output contract written by isolated Docker workers to /work/out/result.json before Control Plane SHA-256 verification and ingestion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution_id",
+    "outcome",
+    "duration_ms",
+    "metrics",
+    "items",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["Passed", "Failed", "Skipped", "Error"]
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "items": {
+      "type": "array",
+      "description": "Per-scenario Playwright test case results (bound via test_case_id), Playwright exploration summaries (with observations[]), Playwright auto_registration results (with target_account_id + registration_status), ZAP/Nuclei alerts, or Gitleaks/Semgrep findings.",
+      "items": {
+        "type": "object",
+        "if": {
+          "required": ["test_case_id"]
+        },
+        "then": {
+          "$ref": "#/$defs/AutomationTestCaseResult"
+        },
+        "else": {
+          "if": {
+            "required": ["observations"]
+          },
+          "then": {
+            "$ref": "#/$defs/ExplorationResultItem"
+          },
+          "else": {
+            "if": {
+              "required": ["target_account_id", "registration_status"]
+            },
+            "then": {
+              "$ref": "#/$defs/AutoRegistrationResultItem"
+            },
+            "else": {
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_type", "relative_path", "mime_type"],
+        "properties": {
+          "evidence_type": {
+            "type": "string",
+            "enum": [
+              "screenshot",
+              "video",
+              "console_log",
+              "network_har",
+              "execution_log",
+              "playwright_trace",
+              "dom_snapshot",
+              "exploration_log",
+              "zap_report",
+              "nuclei_jsonl",
+              "static_scan_json",
+              "audit_ledger"
+            ]
+          },
+          "relative_path": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$",
+            "description": "Safe relative path inside /work/out without leading slash or .. traversal."
+          },
+          "mime_type": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "failure_classification": {
+      "type": ["string", "null"],
+      "enum": [
+        "infra_startup_failure",
+        "scope_violation",
+        "timeout",
+        "assertion_failure",
+        "target_unreachable",
+        "cancelled",
+        "worker_crash",
+        null
+      ]
+    },
+    "error_detail": {
+      "type": ["string", "null"]
+    }
+  },
+  "$defs": {
+    "AutomationStepResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "step_index",
+        "action",
+        "target_locator",
+        "status",
+        "actual_output",
+        "duration_ms"
+      ],
+      "properties": {
+        "step_index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "target_locator": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR"]
+        },
+        "actual_output": {
+          "type": "string"
+        },
+        "error_message": {
+          "type": ["string", "null"]
+        },
+        "screenshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "AutomationTestCaseResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "test_case_id",
+        "scenario_code",
+        "status",
+        "actual_result",
+        "expected_result",
+        "assertion_summary",
+        "steps"
+      ],
+      "properties": {
+        "test_case_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "scenario_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR"]
+        },
+        "actual_result": {
+          "type": "string"
+        },
+        "expected_result": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assertion_summary": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "browser_version": {
+          "type": "string"
+        },
+        "os_environment": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationStepResult"
+          }
+        }
+      }
+    },
+    "ExplorationObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observation_type",
+        "observed_url",
+        "page_title",
+        "dom_selector_candidates",
+        "form_fields",
+        "observation_notes",
+        "observed_at"
+      ],
+      "properties": {
+        "observation_type": {
+          "type": "string",
+          "enum": [
+            "route",
+            "nav",
+            "form",
+            "auth_flow",
+            "register_flow",
+            "validation",
+            "interactive_element",
+            "barrier"
+          ]
+        },
+        "observed_url": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "page_title": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "dom_selector_candidates": {
+          "type": "array",
+          "items": {}
+        },
+        "form_fields": {
+          "type": "array",
+          "items": {}
+        },
+        "observation_notes": {
+          "type": "string"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "screenshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "dom_snapshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        }
+      }
+    },
+    "ExplorationResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {
+        "required": ["test_case_id"]
+      },
+      "required": [
+        "status",
+        "pages_visited",
+        "forms_detected",
+        "summary",
+        "blocked_reason",
+        "observations"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["COMPLETED", "BLOCKED", "FAILED"]
+        },
+        "pages_visited": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "forms_detected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string"
+        },
+        "blocked_reason": {
+          "type": ["string", "null"]
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExplorationObservation"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "BLOCKED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocked_reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "AutoRegistrationResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          { "required": ["test_case_id"] },
+          { "required": ["observations"] },
+          { "required": ["password"] }
+        ]
+      },
+      "required": [
+        "status",
+        "target_account_id",
+        "registration_status",
+        "registered_url",
+        "login_verified",
+        "blocked_reason",
+        "consent_checked",
+        "summary",
+        "steps"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["COMPLETED", "BLOCKED", "FAILED"]
+        },
+        "target_account_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "registration_status": {
+          "type": "string",
+          "enum": ["pending", "verified", "login_verified", "blocked", "revoked"]
+        },
+        "registered_url": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "login_url": {
+          "type": ["string", "null"]
+        },
+        "login_verified": {
+          "type": "boolean"
+        },
+        "blocked_reason": {
+          "type": ["string", "null"]
+        },
+        "consent_checked": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "screenshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationStepResult"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "BLOCKED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocked_reason": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.0",
+      "execution_id": "55555555-5555-4555-8555-555555555555",
+      "outcome": "Failed",
+      "duration_ms": 4210,
+      "metrics": { "passed": 1, "failed": 1, "skipped": 0, "error": 0 },
+      "items": [
+        {
+          "scenario_code": "SCN-002",
+          "status": "Failed",
+          "step_index": 2,
+          "error": "Expected validation alert was not displayed"
+        }
+      ],
+      "artifacts": [
+        {
+          "evidence_type": "screenshot",
+          "relative_path": "screenshots/scn-002-fail.png",
+          "mime_type": "image/png"
+        },
+        {
+          "evidence_type": "execution_log",
+          "relative_path": "logs/worker.log",
+          "mime_type": "text/plain"
+        }
+      ],
+      "error_detail": null
+    },
+    {
+      "schema_version": "1.0",
+      "execution_id": "66666666-6666-4666-8666-666666666666",
+      "outcome": "Failed",
+      "duration_ms": 3840,
+      "metrics": { "passed": 0, "failed": 1, "skipped": 0, "error": 0 },
+      "items": [
+        {
+          "test_case_id": "77777777-7777-4777-8777-777777777777",
+          "scenario_code": "TC-001",
+          "status": "FAIL",
+          "actual_result": "Redirect stayed on /login with HTTP 401 toast",
+          "expected_result": "User session established on /dashboard",
+          "assertion_summary": { "passed": 1, "failed": 1 },
+          "browser_version": "chromium-136.0",
+          "os_environment": "linux-x86_64",
+          "duration_ms": 3500,
+          "steps": [
+            {
+              "step_index": 1,
+              "action": "goto",
+              "target_locator": "/login",
+              "status": "PASS",
+              "actual_output": "HTTP 200 rendered login form",
+              "error_message": null,
+              "screenshot_relative_path": null,
+              "duration_ms": 420
+            },
+            {
+              "step_index": 2,
+              "action": "submit",
+              "target_locator": "button[type=submit]",
+              "status": "FAIL",
+              "actual_output": "Error alert displayed",
+              "error_message": "Expected URL /dashboard, stayed on /login",
+              "screenshot_relative_path": "screenshots/tc-001-step-2.png",
+              "duration_ms": 1180
+            }
+          ]
+        }
+      ],
+      "artifacts": [
+        {
+          "evidence_type": "screenshot",
+          "relative_path": "screenshots/tc-001-step-2.png",
+          "mime_type": "image/png"
+        },
+        {
+          "evidence_type": "playwright_trace",
+          "relative_path": "traces/trace.zip",
+          "mime_type": "application/zip"
+        },
+        {
+          "evidence_type": "dom_snapshot",
+          "relative_path": "dom/tc-001-step-2.html",
+          "mime_type": "text/html"
+        }
+      ],
+      "failure_classification": "assertion_failure",
+      "error_detail": null
+    },
+    {
+      "schema_version": "1.0",
+      "execution_id": "88888888-8888-4888-8888-888888888888",
+      "outcome": "Passed",
+      "duration_ms": 5420,
+      "metrics": { "pages_visited": 3, "forms_detected": 2, "observations_count": 2 },
+      "items": [
+        {
+          "status": "COMPLETED",
+          "pages_visited": 3,
+          "forms_detected": 2,
+          "summary": "Explored public routes and detected login/register forms.",
+          "blocked_reason": null,
+          "observations": [
+            {
+              "observation_type": "auth_flow",
+              "observed_url": "http://dummy-shop.lab:3000/login",
+              "page_title": "Sign In - Dummy Shop",
+              "dom_selector_candidates": ["form#login-form", "input[name=email]"],
+              "form_fields": [
+                { "name": "email", "type": "email", "required": true },
+                { "name": "password", "type": "password", "required": true }
+              ],
+              "observation_notes": "Standard email/password login form.",
+              "observed_at": "2026-12-17T10:00:01Z",
+              "screenshot_relative_path": "screenshots/obs-1.png",
+              "dom_snapshot_relative_path": "dom/obs-1.html"
+            }
+          ]
+        }
+      ],
+      "artifacts": [
+        {
+          "evidence_type": "screenshot",
+          "relative_path": "screenshots/obs-1.png",
+          "mime_type": "image/png"
+        },
+        {
+          "evidence_type": "dom_snapshot",
+          "relative_path": "dom/obs-1.html",
+          "mime_type": "text/html"
+        }
+      ],
+      "error_detail": null
+    }
+  ]
+}

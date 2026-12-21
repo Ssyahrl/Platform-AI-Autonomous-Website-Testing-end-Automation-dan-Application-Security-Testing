@@ -1,0 +1,22 @@
+{
+  "name": "@sentriq/automation-playwright",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SENTRIQ isolated Playwright automation and exploration runtime worker",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test dist-test/test/*.test.js",
+    "start": "node dist/index.js --spec /work/spec.json"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
+    "typescript": "5.8.3"
+  }
+}

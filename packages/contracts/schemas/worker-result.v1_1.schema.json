@@ -1,0 +1,356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentriq.local/contracts/schemas/worker-result.v1_1.schema.json",
+  "title": "SENTRIQ Worker Execution Result (v1.1 — WC-01 Minor Extension)",
+  "description": "Output contract v1.1 extending v1.0 cleanly for job-level Blocked outcome, blocked_reason, Edge Case items, and structured discovery inventory while preserving v1.0 immutability.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "execution_id",
+    "outcome",
+    "duration_ms",
+    "metrics",
+    "items",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.1"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["Passed", "Failed", "Skipped", "Error", "Blocked"]
+    },
+    "blocked_reason": {
+      "type": ["string", "null"],
+      "maxLength": 2000
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "if": {
+          "required": ["test_case_id"]
+        },
+        "then": {
+          "$ref": "#/$defs/AutomationTestCaseResult"
+        },
+        "else": {
+          "if": {
+            "required": ["observations"]
+          },
+          "then": {
+            "$ref": "#/$defs/ExplorationResultItem"
+          },
+          "else": {
+            "if": {
+              "required": ["target_account_id", "registration_status"]
+            },
+            "then": {
+              "$ref": "#/$defs/AutoRegistrationResultItem"
+            },
+            "else": {
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_type", "relative_path", "mime_type"],
+        "properties": {
+          "evidence_type": {
+            "type": "string",
+            "enum": [
+              "screenshot",
+              "video",
+              "console_log",
+              "network_har",
+              "execution_log",
+              "playwright_trace",
+              "dom_snapshot",
+              "exploration_log",
+              "zap_report",
+              "nuclei_jsonl",
+              "static_scan_json",
+              "audit_ledger"
+            ]
+          },
+          "relative_path": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+          },
+          "mime_type": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "failure_classification": {
+      "type": ["string", "null"],
+      "enum": [
+        "infra_startup_failure",
+        "scope_violation",
+        "timeout",
+        "assertion_failure",
+        "target_unreachable",
+        "cancelled",
+        "worker_crash",
+        null
+      ]
+    },
+    "error_detail": {
+      "type": ["string", "null"]
+    }
+  },
+  "$defs": {
+    "AutomationStepResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "step_index",
+        "action",
+        "target_locator",
+        "status",
+        "actual_output",
+        "duration_ms"
+      ],
+      "properties": {
+        "step_index": { "type": "integer", "minimum": 1 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "target_locator": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR"]
+        },
+        "actual_output": { "type": "string" },
+        "error_message": { "type": ["string", "null"] },
+        "screenshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "duration_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "AutomationTestCaseResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "test_case_id",
+        "scenario_code",
+        "status",
+        "actual_result",
+        "expected_result",
+        "assertion_summary",
+        "steps"
+      ],
+      "properties": {
+        "test_case_id": { "type": "string", "format": "uuid" },
+        "scenario_code": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR"]
+        },
+        "actual_result": { "type": "string" },
+        "expected_result": { "type": "string", "minLength": 1 },
+        "assertion_summary": { "type": "object", "additionalProperties": true },
+        "browser_version": { "type": "string" },
+        "os_environment": { "type": "string" },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationStepResult" }
+        }
+      }
+    },
+    "DiscoveredPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canonical_url", "state_hash", "scope_status"],
+      "properties": {
+        "canonical_url": { "type": "string", "minLength": 1 },
+        "state_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "page_title": { "type": "string" },
+        "scope_status": { "type": "string", "enum": ["IN_SCOPE", "OUT_OF_SCOPE"] },
+        "out_of_scope_reason": { "type": ["string", "null"] },
+        "auth_context": { "type": "string" }
+      }
+    },
+    "InteractiveElement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "element_uid",
+        "page_url",
+        "element_type",
+        "locator_strategy",
+        "scope_status",
+        "disposition_status"
+      ],
+      "properties": {
+        "element_uid": { "type": "string", "minLength": 1 },
+        "page_url": { "type": "string", "minLength": 1 },
+        "element_type": { "type": "string", "minLength": 1 },
+        "accessible_name": { "type": "string" },
+        "locator_strategy": { "type": "string", "minLength": 1 },
+        "parent_component": { "type": "string" },
+        "associated_journey": { "type": "string" },
+        "is_visible": { "type": "boolean" },
+        "is_enabled": { "type": "boolean" },
+        "scope_status": { "type": "string", "enum": ["IN_SCOPE", "OUT_OF_SCOPE"] },
+        "out_of_scope_reason": { "type": ["string", "null"] },
+        "disposition_status": {
+          "type": "string",
+          "enum": ["PENDING", "HAS_TEST_CASE", "BLOCKED", "INACCESSIBLE", "SKIPPED_WITH_REASON"]
+        },
+        "disposition_reason": { "type": ["string", "null"] }
+      }
+    },
+    "ExplorationObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observation_type",
+        "observed_url",
+        "page_title",
+        "dom_selector_candidates",
+        "form_fields",
+        "observation_notes",
+        "observed_at"
+      ],
+      "properties": {
+        "observation_type": {
+          "type": "string",
+          "enum": [
+            "route",
+            "nav",
+            "form",
+            "auth_flow",
+            "register_flow",
+            "validation",
+            "interactive_element",
+            "barrier"
+          ]
+        },
+        "observed_url": { "type": "string", "minLength": 1 },
+        "page_title": { "type": "string" },
+        "dom_selector_candidates": { "type": "array", "items": { "type": "string" } },
+        "form_fields": { "type": "array", "items": { "type": "object" } },
+        "observation_notes": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "screenshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        },
+        "dom_snapshot_relative_path": {
+          "type": ["string", "null"],
+          "pattern": "^(?!/)(?!.*\\.\\.)[a-zA-Z0-9._/-]+$"
+        }
+      }
+    },
+    "ExplorationResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "pages_visited", "forms_detected", "summary", "blocked_reason", "observations"],
+      "properties": {
+        "status": { "type": "string", "enum": ["COMPLETED", "BLOCKED", "FAILED"] },
+        "pages_visited": { "type": "integer", "minimum": 0 },
+        "forms_detected": { "type": "integer", "minimum": 0 },
+        "summary": { "type": "string" },
+        "blocked_reason": { "type": ["string", "null"] },
+        "observations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ExplorationObservation" }
+        },
+        "discovered_pages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DiscoveredPage" }
+        },
+        "interactive_elements": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InteractiveElement" }
+        }
+      }
+    },
+    "AutoRegistrationResultItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target_account_id", "registration_status", "observed_url", "summary", "steps"],
+      "properties": {
+        "target_account_id": { "type": "string", "format": "uuid" },
+        "registration_status": {
+          "type": "string",
+          "enum": ["pending", "registered_unverified", "email_verified", "login_verified", "blocked", "revoked"]
+        },
+        "observed_url": { "type": "string" },
+        "summary": { "type": "string" },
+        "blocked_reason": { "type": ["string", "null"] },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationStepResult" }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1.1",
+      "execution_id": "88888888-8888-4888-8888-888888888888",
+      "outcome": "Blocked",
+      "blocked_reason": "CAPTCHA challenge prevented autonomous checkout verification",
+      "duration_ms": 3420,
+      "metrics": { "pages_visited": 2, "forms_detected": 1 },
+      "items": [
+        {
+          "status": "BLOCKED",
+          "pages_visited": 2,
+          "forms_detected": 1,
+          "summary": "Blocked by external CAPTCHA wall",
+          "blocked_reason": "CAPTCHA challenge encountered",
+          "observations": [],
+          "discovered_pages": [
+            {
+              "canonical_url": "http://dummy-shop.lab:3000/checkout",
+              "state_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "scope_status": "IN_SCOPE"
+            }
+          ],
+          "interactive_elements": [
+            {
+              "element_uid": "el-captcha-submit",
+              "page_url": "http://dummy-shop.lab:3000/checkout",
+              "element_type": "button",
+              "locator_strategy": "role=button[name=\"Complete Checkout\"]",
+              "scope_status": "IN_SCOPE",
+              "disposition_status": "BLOCKED",
+              "disposition_reason": "CAPTCHA challenge on checkout submit"
+            }
+          ]
+        }
+      ],
+      "artifacts": [],
+      "failure_classification": null,
+      "error_detail": null
+    }
+  ]
+}
