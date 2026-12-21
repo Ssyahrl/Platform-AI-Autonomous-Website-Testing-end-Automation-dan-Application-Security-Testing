@@ -24,7 +24,7 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/target"
 )
 
-const e2eAutomationPlaywrightImage = "sentriq/automation-playwright:0.1.0@sha256:b8751cb62e8cecf3a2fe61ef49823915553768a3451152b70ebe522e6ff96392"
+const e2eAutomationPlaywrightImage = "sentriq/automation-playwright:0.1.0@sha256:ab4626d5946e038de207a706c40b0f7969b70117de6d0a37a5323d1f7d7e3907"
 
 func TestBuildWorkerCommandFailClosed(t *testing.T) {
 	t.Parallel()

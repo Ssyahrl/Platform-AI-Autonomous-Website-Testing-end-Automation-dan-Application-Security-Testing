@@ -215,6 +215,34 @@ func (o *DispatchOrchestrator) PrepareAndDispatch(
 	if matSecrets.ProxyTokenFile != nil {
 		buildOpts.ProxyTokenFile = *matSecrets.ProxyTokenFile
 	}
+	if verified.Job.Module == ModuleExploration && buildOpts.DiscoveryContext == nil {
+		if rawDM, ok := verified.Snapshot.Plan.Parameters["discovery_mode"].(string); ok && strings.TrimSpace(rawDM) == "comprehensive_dom_ax" {
+			var expID, tgtID string
+			var invGen int64
+			if qErr := o.db.QueryRowContext(ctx, `
+				SELECT id::text, target_id::text, inventory_generation
+				  FROM explorations
+				 WHERE execution_job_id = $1::uuid AND project_id = $2::uuid`,
+				verified.Job.ID, verified.Job.ProjectID,
+			).Scan(&expID, &tgtID, &invGen); qErr == nil {
+				authCtx := "public"
+				if rawAC, ok := verified.Snapshot.Plan.Parameters["auth_context"].(string); ok && strings.TrimSpace(rawAC) != "" {
+					authCtx = strings.TrimSpace(rawAC)
+				}
+				buildOpts.DiscoveryMode = "comprehensive_dom_ax"
+				buildOpts.DiscoveryContext = &JobSpecDiscoveryContext{
+					ProjectID:           verified.Job.ProjectID,
+					TargetID:            tgtID,
+					ExplorationID:       expID,
+					InventoryGeneration: invGen,
+					AuthContext:         authCtx,
+				}
+				if rawBudget, ok := verified.Snapshot.Plan.Parameters["discovery_budget"].(map[string]any); ok {
+					buildOpts.DiscoveryBudget = rawBudget
+				}
+			}
+		}
+	}
 	spec, err := BuildJobSpec(verified, buildOpts)
 	if err != nil {
 		_ = o.clearPreLaunchFail(normJobID, sentinel, StatusFailed, FailureInfraStartup, "failed to construct job spec before launch", "execution.job_spec_build_failed")

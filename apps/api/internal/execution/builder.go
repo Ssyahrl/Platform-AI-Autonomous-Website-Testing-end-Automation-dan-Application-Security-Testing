@@ -21,6 +21,8 @@ const (
 	JobSpecSchemaVersion = "1.0"
 	// JobSpecSchemaVersionV1_1 matches schema_version="1.1" in job-spec.v1_1.schema.json (WC-01 autonomous & staged IPC).
 	JobSpecSchemaVersionV1_1 = "1.1"
+	// JobSpecSchemaVersionV1_2 matches schema_version="1.2" in job-spec.v1_2.schema.json (E6-T02b comprehensive discovery).
+	JobSpecSchemaVersionV1_2 = "1.2"
 
 	// DefaultHeartbeatIntervalSeconds is emitted into job-spec.v1 runtime settings.
 	DefaultHeartbeatIntervalSeconds = 10
@@ -58,9 +60,20 @@ type JobSpec struct {
 	Scope                    JobSpecScope                 `json:"scope"`
 	AutonomousEnvelope       *planhash.AutonomousEnvelope `json:"autonomous_envelope,omitempty"`
 	DiscoveryMode            string                       `json:"discovery_mode,omitempty"`
+	DiscoveryContext         *JobSpecDiscoveryContext     `json:"discovery_context,omitempty"`
+	DiscoveryBudget          map[string]any               `json:"discovery_budget,omitempty"`
 	TimeoutSeconds           int                          `json:"timeout_seconds"`
 	Parameters               map[string]any               `json:"parameters"`
 	Scenarios                []JobSpecScenario            `json:"scenarios,omitempty"`
+}
+
+// JobSpecDiscoveryContext binds a contract 1.2 comprehensive discovery job to its PostgreSQL exploration and generation.
+type JobSpecDiscoveryContext struct {
+	ProjectID           string `json:"project_id"`
+	TargetID            string `json:"target_id"`
+	ExplorationID       string `json:"exploration_id"`
+	InventoryGeneration int64  `json:"inventory_generation"`
+	AuthContext         string `json:"auth_context"`
 }
 
 // JobSpecRuntime specifies internal worker container communication paths.
@@ -162,6 +175,8 @@ type JobSpecBuildOptions struct {
 	RegistrationDiscovery    *AutoRegistrationDiscovery
 	EnableTurnIPC            bool
 	DiscoveryMode            string
+	DiscoveryContext         *JobSpecDiscoveryContext
+	DiscoveryBudget          map[string]any
 }
 
 // VerifyDualGate validates an execution job against its bound approval snapshot, RFC 8785
@@ -493,10 +508,45 @@ func BuildJobSpec(verified VerifiedExecutionContext, opts JobSpecBuildOptions) (
 		}
 	}
 
-	useV11 := verified.Envelope != nil || opts.EnableTurnIPC || discoveryMode == "comprehensive_dom_ax" || hasEdgeCase
+	useV12 := opts.DiscoveryContext != nil
+	useV11 := !useV12 && (verified.Envelope != nil || opts.EnableTurnIPC || discoveryMode == "comprehensive_dom_ax" || hasEdgeCase)
 	schemaVer := JobSpecSchemaVersion
 	var specEnvelope *planhash.AutonomousEnvelope
-	if useV11 {
+	var specDiscoveryCtx *JobSpecDiscoveryContext
+	var specDiscoveryBudget map[string]any
+	if useV12 {
+		if job.Module != ModuleExploration || scanMode != "exploration" {
+			return JobSpec{}, fmt.Errorf("%w: contract 1.2 requires module=exploration and scan_mode=exploration", ErrScopeViolation)
+		}
+		if scopeSpec.AllowActiveScan {
+			return JobSpec{}, fmt.Errorf("%w: contract 1.2 forbids allow_active_scan=true", ErrScopeViolation)
+		}
+		for _, m := range scopeSpec.AllowedMethods {
+			up := strings.ToUpper(strings.TrimSpace(m))
+			if up != "GET" && up != "HEAD" && up != "OPTIONS" {
+				return JobSpec{}, fmt.Errorf("%w: contract 1.2 forbids non-read-only method %q", ErrScopeViolation, up)
+			}
+		}
+		if opts.DiscoveryContext.InventoryGeneration < 1 || strings.TrimSpace(opts.DiscoveryContext.AuthContext) == "" {
+			return JobSpec{}, fmt.Errorf("%w: invalid discovery_context for contract 1.2", ErrValidation)
+		}
+		schemaVer = JobSpecSchemaVersionV1_2
+		discoveryMode = "comprehensive_dom_ax"
+		clonedCtx := *opts.DiscoveryContext
+		specDiscoveryCtx = &clonedCtx
+		if len(opts.DiscoveryBudget) > 0 {
+			specDiscoveryBudget = make(map[string]any, len(opts.DiscoveryBudget))
+			for k, v := range opts.DiscoveryBudget {
+				specDiscoveryBudget[k] = v
+			}
+		}
+		scenarios = nil
+		if verified.Envelope != nil {
+			cloned := cloneAutonomousEnvelope(*verified.Envelope)
+			specEnvelope = &cloned
+			delete(paramsCopy, "autonomous_envelope")
+		}
+	} else if useV11 {
 		schemaVer = JobSpecSchemaVersionV1_1
 		if verified.Envelope != nil {
 			cloned := cloneAutonomousEnvelope(*verified.Envelope)
@@ -542,6 +592,8 @@ func BuildJobSpec(verified VerifiedExecutionContext, opts JobSpecBuildOptions) (
 		Scope:                    scopeSpec,
 		AutonomousEnvelope:       specEnvelope,
 		DiscoveryMode:            discoveryMode,
+		DiscoveryContext:         specDiscoveryCtx,
+		DiscoveryBudget:          specDiscoveryBudget,
 		TimeoutSeconds:           job.TimeoutSeconds,
 		Parameters:               paramsCopy,
 		Scenarios:                scenarios,

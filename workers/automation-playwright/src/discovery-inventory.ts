@@ -257,13 +257,18 @@ export function classifyScopeForURL(
       reason: `origin ${parsed.origin} differs from authorized origin ${authorizedOrigin}`,
     };
   }
-  const host = new URL(parsed.canonicalUrl).hostname.toLowerCase();
-  const allowedHosts = scope.allowed_hosts.map((h) => h.toLowerCase().trim());
-  if (allowedHosts.length > 0 && !allowedHosts.includes(host)) {
+  const parsedUrl = new URL(parsed.canonicalUrl);
+  const hostname = parsedUrl.hostname.toLowerCase();
+  const hostWithPort = parsedUrl.host.toLowerCase();
+  const allowedHosts = scope.allowed_hosts.map((h) => h.toLowerCase().trim()).filter(Boolean);
+  if (
+    allowedHosts.length > 0 &&
+    !allowedHosts.some((entry) => (entry.includes(':') ? entry === hostWithPort : entry === hostname))
+  ) {
     return {
       scopeStatus: 'OUT_OF_SCOPE',
       reasonCode: 'HOST_NOT_ALLOWED',
-      reason: `host ${host} is not in allowed_hosts`,
+      reason: `host ${hostWithPort} is not in allowed_hosts`,
     };
   }
   if (scope.exclude_paths.length > 0 && matchesPolicyPattern(parsed.pathname, scope.exclude_paths)) {
