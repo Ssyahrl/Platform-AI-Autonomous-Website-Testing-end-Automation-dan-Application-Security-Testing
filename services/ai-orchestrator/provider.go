@@ -98,6 +98,12 @@ type ChatRequest struct {
 	Messages    []ChatMessage
 	MaxTokens   int
 	Temperature *float64
+	// JSONMode requests native structured JSON output on adapters that support it
+	// (e.g. Ollama format="json"). Callers must still enforce strict schema validation.
+	JSONMode bool
+	// DisableThinking asks thinking-capable local adapters (e.g. Ollama qwen3) to
+	// skip extended hidden reasoning tokens for low-latency structured tasks.
+	DisableThinking bool
 }
 
 // ChatResponse is a provider-neutral completion result.

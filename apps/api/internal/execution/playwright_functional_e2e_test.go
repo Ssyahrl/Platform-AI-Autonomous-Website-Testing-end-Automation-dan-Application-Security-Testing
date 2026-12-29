@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -219,8 +220,8 @@ func stringsZeroHash() string {
 }
 
 func TestPlaywrightFunctionalPositiveNegativeBoundaryOnDummyWebAppE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const labIP = "172.29.0.67"
@@ -472,11 +473,24 @@ func TestPlaywrightFunctionalPositiveNegativeBoundaryOnDummyWebAppE2E(t *testing
 		}
 	}
 
-	if cList, err := rt.ListManagedContainers(ctx); err != nil || len(cList) != 0 {
-		t.Fatalf("expected 0 managed containers left, got %+v err=%v", cList, err)
+	if cList, err := rt.ListManagedContainers(ctx); err != nil {
+		t.Fatalf("ListManagedContainers failed: %v", err)
+	} else {
+		for _, c := range cList {
+			if c.ExecutionID == job.ID {
+				t.Fatalf("expected 0 managed containers left for execution %s, got %+v", job.ID, c)
+			}
+		}
 	}
-	if nList, err := rt.ListExecNetworks(ctx); err != nil || len(nList) != 0 {
-		t.Fatalf("expected 0 exec networks left, got %+v err=%v", nList, err)
+	if nList, err := rt.ListExecNetworks(ctx); err != nil {
+		t.Fatalf("ListExecNetworks failed: %v", err)
+	} else {
+		netNeedle := strings.ReplaceAll(job.ID, "-", "")
+		for _, n := range nList {
+			if strings.Contains(n, netNeedle) {
+				t.Fatalf("expected 0 exec networks left for execution %s, got %q", job.ID, n)
+			}
+		}
 	}
 	if entries, _ := os.ReadDir(secretsDir); len(entries) != 0 {
 		t.Fatalf("expected 0 secret dirs left, got %d", len(entries))
@@ -487,8 +501,8 @@ func TestPlaywrightFunctionalPositiveNegativeBoundaryOnDummyWebAppE2E(t *testing
 }
 
 func TestPlaywrightFunctionalFailuresCheckUncheckTimeoutCancelAndRetryE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const targetIP = "172.29.0.68"

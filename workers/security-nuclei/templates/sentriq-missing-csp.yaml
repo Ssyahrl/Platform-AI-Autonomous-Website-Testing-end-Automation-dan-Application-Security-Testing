@@ -1,0 +1,30 @@
+id: sentriq-missing-csp
+
+info:
+  name: Missing Content-Security-Policy Header
+  author: sentriq
+  severity: low
+  description: The HTTP response does not declare a Content-Security-Policy header, reducing defense-in-depth against script injection.
+  remediation: Configure a restrictive Content-Security-Policy header appropriate for the application.
+  classification:
+    cwe-id: CWE-693
+  metadata:
+    sentriq_class: SAFE_PASSIVE
+    owasp: A05:2021
+  tags: sentriq,passive,headers,misconfig
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: header
+        words:
+          - "content-security-policy"
+        case-insensitive: true
+        negative: true

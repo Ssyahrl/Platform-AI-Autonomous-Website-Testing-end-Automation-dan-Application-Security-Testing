@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -21,8 +22,10 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/defect"
 	"github.com/sentriq/sentriq/apps/api/internal/evidence"
 	"github.com/sentriq/sentriq/apps/api/internal/execution"
+	"github.com/sentriq/sentriq/apps/api/internal/exploitation"
 	"github.com/sentriq/sentriq/apps/api/internal/exploration"
 	"github.com/sentriq/sentriq/apps/api/internal/feature"
+	"github.com/sentriq/sentriq/apps/api/internal/githubconn"
 	httpapi "github.com/sentriq/sentriq/apps/api/internal/http"
 	"github.com/sentriq/sentriq/apps/api/internal/http/handlers"
 	"github.com/sentriq/sentriq/apps/api/internal/plan"
@@ -30,6 +33,7 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/report"
 	"github.com/sentriq/sentriq/apps/api/internal/runtime"
 	"github.com/sentriq/sentriq/apps/api/internal/scope"
+	"github.com/sentriq/sentriq/apps/api/internal/secassessment"
 	"github.com/sentriq/sentriq/apps/api/internal/securityfinding"
 	"github.com/sentriq/sentriq/apps/api/internal/sourceaudit"
 	"github.com/sentriq/sentriq/apps/api/internal/ssrf"
@@ -183,6 +187,7 @@ func runControlPlane(
 		ssrfPolicy,
 		localAIPolicy,
 		aimodel.WithDefaultOllamaURL(cfg.OllamaBaseURL),
+		aimodel.WithLocalHTTPTimeout(cfg.AIVerifyLocalTimeout),
 	)
 	if err != nil {
 		return fmt.Errorf("init aimodel service: %w", err)
@@ -301,7 +306,16 @@ func runControlPlane(
 	if err != nil {
 		return fmt.Errorf("init report repository: %w", err)
 	}
-	reportSvc, err := report.NewService(db, reportRepo, auditSvc)
+	var reportOpts []report.ServiceOption
+	if strings.Contains(cfg.WorkerPDFRendererImage, "pdf-renderer") && strings.Contains(cfg.WorkerPDFRendererImage, "@sha256:") {
+		reportOpts = append(reportOpts, report.WithPDFRenderer(&report.DockerPDFRenderer{
+			ImageRef: cfg.WorkerPDFRendererImage,
+		}))
+	}
+	reportOpts = append(reportOpts, report.WithNarrativeGenerator(&report.ReportingAgentAdapter{
+		Completer: execution.AIModelCompleterAdapter{Svc: aiModelSvc},
+	}))
+	reportSvc, err := report.NewService(db, reportRepo, auditSvc, reportOpts...)
 	if err != nil {
 		return fmt.Errorf("init report service: %w", err)
 	}
@@ -318,6 +332,30 @@ func runControlPlane(
 		return fmt.Errorf("init execution service: %w", err)
 	}
 	defer execSvc.Close()
+	turnStore, err := execution.NewPGAutonomousTurnStore(db)
+	if err != nil {
+		return fmt.Errorf("init autonomous turn store: %w", err)
+	}
+	coordDeps := execution.AutonomousCoordinatorDeps{
+		DB:        db,
+		TurnStore: turnStore,
+		Completer: execution.AIModelCompleterAdapter{Svc: aiModelSvc},
+		Audit:     auditSvc,
+		Broker:    execSvc.EventBroker(),
+	}
+	ghRepo, err := githubconn.NewRepository(db)
+	if err != nil {
+		return fmt.Errorf("init githubconn repository: %w", err)
+	}
+	ghSvc, err := githubconn.NewService(db, ghRepo, vault, auditSvc, githubconn.WithClientConfig(githubconn.ClientConfig{
+		APIBaseURL: githubconn.DefaultAPIBaseURL,
+		ProxyURL:   strings.TrimSpace(os.Getenv("SENTRIQ_GITHUB_PROXY_URL")),
+		Timeout:    githubconn.DefaultRequestTimeout,
+		MaxRetries: githubconn.DefaultMaxRetries,
+	}))
+	if err != nil {
+		return fmt.Errorf("init githubconn service: %w", err)
+	}
 	var matOpts []execution.MaterializerOption
 	if cfg.AllowNonTmpfsSecrets && !strings.EqualFold(cfg.Env, "production") {
 		matOpts = append(matOpts, execution.WithAllowNonTmpfsForTest(true))
@@ -342,6 +380,7 @@ func runControlPlane(
 		},
 		logger,
 		execution.WithEvidenceOrphanReaper(blobStore, evidenceRepo),
+		execution.WithEvidenceRetentionSweeper(db, cfg.EvidenceStorageDir, evidence.DefaultRetentionDays),
 	)
 	if err != nil {
 		return fmt.Errorf("init execution lifecycle scheduler: %w", err)
@@ -352,10 +391,33 @@ func runControlPlane(
 
 	var execMgr *execution.Manager
 	var dockerRT *runtime.DockerRuntime
+	var ownerDBScope string
+	var ownerInstanceID string
+	if !cfg.ExecutionManagerEnabled {
+		logger.Warn("execution_manager_disabled",
+			slog.String("env", cfg.Env),
+			slog.String("reason", "SENTRIQ_EXECUTION_MANAGER_ENABLED=false; queued execution jobs will remain Queued until enabled"),
+		)
+	}
 	if cfg.ExecutionManagerEnabled {
 		auditObs, obsErr := execution.NewRuntimeAuditObserver(db, auditSvc)
 		if obsErr != nil {
 			return fmt.Errorf("init runtime audit observer: %w", obsErr)
+		}
+		var scopeErr error
+		ownerDBScope, scopeErr = runtime.ResolveDBScopeFromSQL(ctx, db, cfg.DBDSN)
+		if scopeErr != nil {
+			return fmt.Errorf("resolve runtime database ownership scope: %w", scopeErr)
+		}
+		releaseMgrLock, lockErr := execution.AcquireManagerSingletonLock(ctx, db, ownerDBScope)
+		if lockErr != nil {
+			return fmt.Errorf("acquire execution manager singleton lock: %w", lockErr)
+		}
+		defer releaseMgrLock()
+		var instErr error
+		ownerInstanceID, instErr = runtime.GenerateInstanceID("mgr")
+		if instErr != nil {
+			return fmt.Errorf("generate runtime manager instance id: %w", instErr)
 		}
 		dockerRT, err = runtime.NewDockerRuntime(runtime.DockerRuntimeConfig{
 			DockerHost:             cfg.DockerHost,
@@ -363,6 +425,8 @@ func runControlPlane(
 			CertPath:               cfg.DockerCertPath,
 			Production:             strings.EqualFold(cfg.Env, "production"),
 			AllowedInternalNetwork: cfg.DockerInternalNetwork,
+			OwnerDBScope:           ownerDBScope,
+			OwnerInstanceID:        ownerInstanceID,
 			MaxResourcePolicy: runtime.ResourcePolicy{
 				CPUCores:    cfg.WorkerMaxCPUCores,
 				MemoryMB:    cfg.WorkerMaxMemoryMB,
@@ -376,6 +440,10 @@ func runControlPlane(
 		if err != nil {
 			return fmt.Errorf("init docker runtime: %w", err)
 		}
+		logger.Info("runtime_ownership_initialized",
+			slog.String("instance_id", dockerRT.OwnerInstanceID()),
+			slog.String("db_scope", dockerRT.OwnerDBScope()),
+		)
 		defer func() {
 			_ = dockerRT.Close()
 		}()
@@ -391,34 +459,54 @@ func runControlPlane(
 		if uid := os.Getuid(); uid > 0 {
 			workerUser = fmt.Sprintf("%d:%d", uid, os.Getgid())
 		}
+		imagesLockPath := strings.TrimSpace(os.Getenv("SENTRIQ_IMAGES_LOCK_PATH"))
+		if imagesLockPath == "" {
+			for _, candidate := range []string{"deploy/images.lock", filepath.Join("..", "..", "deploy", "images.lock")} {
+				if _, statErr := os.Stat(candidate); statErr == nil {
+					imagesLockPath = candidate
+					break
+				}
+			}
+		}
 		execMgr, err = execution.NewManager(
 			execSvc,
 			execRepo,
 			dispatchOrch,
 			dockerRT,
 			execution.ManagerConfig{
-				WorkDir:            cfg.ExecutionWorkDir,
-				WorkerUser:         workerUser,
-				EgressProxyImage:   cfg.EgressProxyImage,
-				CommandBuilder:     execution.DefaultCommandBuilder,
-				LabNetwork:         cfg.DockerLabNetwork,
-				ExternalNetwork:    cfg.DockerExternalNetwork,
-				LabSubnetCIDR:      cfg.LabSubnetCIDR,
-				ExternalSubnetCIDR: cfg.EgressExternalSubnetCIDR,
-				PollInterval:       cfg.ExecutionPollInterval,
-				HeavyConcurrency:   cfg.ExecutionHeavyConcurrency,
-				LightConcurrency:   cfg.ExecutionLightConcurrency,
-				StopTimeout:        cfg.WorkerStopTimeout,
-				MaxResultBytes:     cfg.EvidenceMaxResultBytes,
-				MaxArtifactBytes:   cfg.EvidenceMaxFileSizeBytes,
-				MaxArtifacts:       cfg.EvidenceMaxArtifacts,
-				MaxExecutionBytes:  cfg.EvidenceMaxExecutionBytes,
+				ManagerID:        ownerInstanceID,
+				DBScope:          ownerDBScope,
+				WorkDir:          cfg.ExecutionWorkDir,
+				WorkerUser:       workerUser,
+				EgressProxyImage: cfg.EgressProxyImage,
+				ImagesLockPath:   imagesLockPath,
+				GitHubAcquireConfig: execution.GitHubAcquireConfig{
+					ProxyURL: strings.TrimSpace(os.Getenv("SENTRIQ_GITHUB_PROXY_URL")),
+				},
+				GitHubConnectionTokenResolver: ghSvc.ResolveTokenForAcquisition,
+				CommandBuilder:                execution.DefaultCommandBuilder,
+				SCAVulnDBPath:                 strings.TrimSpace(os.Getenv("SENTRIQ_SCA_VULN_DB_PATH")),
+				SCAVulnDBSHA256:               strings.TrimSpace(os.Getenv("SENTRIQ_SCA_VULN_DB_SHA256")),
+				LabNetwork:                    cfg.DockerLabNetwork,
+				ExternalNetwork:               cfg.DockerExternalNetwork,
+				LabSubnetCIDR:                 cfg.LabSubnetCIDR,
+				ExternalSubnetCIDR:            cfg.EgressExternalSubnetCIDR,
+				PollInterval:                  cfg.ExecutionPollInterval,
+				HeavyConcurrency:              cfg.ExecutionHeavyConcurrency,
+				LightConcurrency:              cfg.ExecutionLightConcurrency,
+				StopTimeout:                   cfg.WorkerStopTimeout,
+				MaxResultBytes:                cfg.EvidenceMaxResultBytes,
+				MaxArtifactBytes:              cfg.EvidenceMaxFileSizeBytes,
+				MaxArtifacts:                  cfg.EvidenceMaxArtifacts,
+				MaxExecutionBytes:             cfg.EvidenceMaxExecutionBytes,
+				AutonomousCoordinator:         &coordDeps,
 				WorkerImages: map[string]string{
-					execution.WorkerPlaywright:  cfg.WorkerPlaywrightImage,
-					execution.WorkerZAP:         cfg.WorkerZAPImage,
-					execution.WorkerNuclei:      cfg.WorkerNucleiImage,
-					execution.WorkerSourceAudit: cfg.WorkerSourceAuditImage,
-					"pdf_renderer":              cfg.WorkerPDFRendererImage,
+					execution.WorkerPlaywright:        cfg.WorkerPlaywrightImage,
+					execution.WorkerZAP:               cfg.WorkerZAPImage,
+					execution.WorkerZAPActiveImageKey: cfg.WorkerZAPActiveImage,
+					execution.WorkerNuclei:            cfg.WorkerNucleiImage,
+					execution.WorkerSourceAudit:       cfg.WorkerSourceAuditImage,
+					"pdf_renderer":                    cfg.WorkerPDFRendererImage,
 				},
 			},
 			logger,
@@ -428,37 +516,135 @@ func runControlPlane(
 		}
 	}
 
+	exploitPolicy, err := exploitation.NewPolicyEvaluator(exploitation.PolicyConfig{LabSubnetCIDR: cfg.LabSubnetCIDR})
+	if err != nil {
+		return fmt.Errorf("init exploitation policy evaluator: %w", err)
+	}
+	exploitSvc, err := exploitation.NewService(db, auditSvc, blobStore, exploitPolicy)
+	if err != nil {
+		return fmt.Errorf("init exploitation service: %w", err)
+	}
+	if dockerRT != nil {
+		exploitWorkDir := filepath.Join(cfg.ExecutionWorkDir, "exploitation")
+		if !filepath.IsAbs(exploitWorkDir) {
+			exploitWorkDir = filepath.Join(os.TempDir(), "sentriq", "exploitation")
+		}
+		exploitWorkerUser := runtime.DefaultNonRootUser
+		if uid := os.Getuid(); uid > 0 {
+			exploitWorkerUser = fmt.Sprintf("%d:%d", uid, os.Getgid())
+		}
+		exploitRunner, runnerErr := exploitation.NewDockerRunner(exploitSvc, dockerRT, exploitation.RunnerConfig{
+			WorkDir:            exploitWorkDir,
+			WorkerImage:        cfg.WorkerExploitationImage,
+			EgressProxyImage:   cfg.EgressProxyImage,
+			WorkerUser:         exploitWorkerUser,
+			DBScope:            ownerDBScope,
+			InstanceID:         ownerInstanceID,
+			LabNetwork:         cfg.DockerLabNetwork,
+			ExternalNetwork:    cfg.DockerExternalNetwork,
+			LabSubnetCIDR:      cfg.LabSubnetCIDR,
+			ExternalSubnetCIDR: cfg.EgressExternalSubnetCIDR,
+			EgressProxyPort:    runtime.DefaultEgressProxyPort,
+			Logger:             logger,
+		})
+		if runnerErr != nil {
+			return fmt.Errorf("init exploitation runner: %w", runnerErr)
+		}
+		exploitSvc.SetExecutionRunner(exploitRunner)
+	}
+	exploitHandler := handlers.NewExploitationHandler(exploitSvc, execution.AIModelCompleterAdapter{Svc: aiModelSvc}, logger)
+
 	execHandler := handlers.NewExecutionHandler(execSvc, logger)
 	evidenceHandler := handlers.NewEvidenceHandler(evidenceSvc, logger)
 	defectHandler := handlers.NewDefectHandler(defectSvc, logger)
-	secFindingHandler := handlers.NewSecurityFindingHandler(secFindingSvc, logger)
-	srcAuditHandler := handlers.NewSourceAuditHandler(srcAuditSvc, logger)
+	verStore, err := secassessment.NewVerificationStore(db, auditSvc)
+	if err != nil {
+		return fmt.Errorf("init finding verification store: %w", err)
+	}
+	intelReg, err := execution.DefaultVulnIntelRegistry()
+	if err != nil {
+		return fmt.Errorf("init vulnintel registry: %w", err)
+	}
+	aiVerifier := &secassessment.AIIdentifierVerifier{
+		Registry:     intelReg,
+		Completer:    execution.AIModelCompleterAdapter{Svc: aiModelSvc},
+		Timeout:      cfg.AIVerifyTimeout,
+		LocalTimeout: cfg.AIVerifyLocalTimeout,
+		MaxRetries:   cfg.AIVerifyMaxRetries,
+		Audit: func(aCtx context.Context, entry auditlog.EntryInput) error {
+			tx, bErr := db.BeginTx(aCtx, nil)
+			if bErr != nil {
+				return bErr
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, rErr := auditSvc.RecordTx(aCtx, tx, entry); rErr != nil {
+				return rErr
+			}
+			return tx.Commit()
+		},
+	}
+
+	blobVerifier := secassessment.NewLocalFSBlobVerifier(blobStore)
+	secFindingHandler := handlers.NewSecurityFindingHandler(secFindingSvc, logger).WithVerification(verStore, aiVerifier).WithBlobVerifier(blobVerifier)
+	srcAuditHandler := handlers.NewSourceAuditHandler(srcAuditSvc, logger).WithVerification(verStore, aiVerifier).WithBlobVerifier(blobVerifier).WithLocalRepoRoot(os.Getenv("SENTRIQ_SOURCE_AUDIT_LOCAL_REPO_ROOT"))
+	unifiedFindingsHandler := handlers.NewUnifiedFindingsHandler(secFindingSvc, srcAuditSvc, logger).WithDB(db)
 	reportHandler := handlers.NewReportHandler(reportSvc, logger)
+	autonomousTurnHandler := handlers.NewAutonomousTurnHandler(turnStore, execSvc, execRepo, db, cfg.ExecutionWorkDir, logger)
+	autonomousTurnHandler.SetCoordinatorDeps(coordDeps)
 	workerIngestHandler := handlers.NewWorkerIngestHandler(execSvc, logger, cfg.EvidenceMaxResultBytes, cfg.EvidenceMaxFileSizeBytes)
 
+	dashboardHandler := handlers.NewDashboardHandler(db, auditSvc, execSvc, logger)
+	governanceHandler := handlers.NewGovernanceHandler(handlers.GovernanceSettingsDTO{
+		ApprovalTTLHours:          24,
+		MaxExecutionsPerApproval:  1,
+		EvidenceRetentionDays:     30,
+		RepoMaxSizeMB:             100,
+		RepoMaxExtractedMB:        250,
+		RepoMaxFileCount:          15000,
+		MaxConcurrentHeavyWorkers: cfg.ExecutionHeavyConcurrency,
+		MaxConcurrentWorkers:      cfg.ExecutionHeavyConcurrency + cfg.ExecutionLightConcurrency,
+	}, db, auditSvc, logger)
+	aiAssistantHandler := handlers.NewAIAssistantHandler(db, execution.AIModelCompleterAdapter{Svc: aiModelSvc}, planSvc, auditSvc, logger)
+	lockedDigests, _ := execution.LoadLockedImageDigests("deploy/images.lock")
+	secMultiToolHandler := handlers.NewSecurityMultiToolHandler(db, execSvc, auditSvc, map[string]string{
+		execution.WorkerZAP:               cfg.WorkerZAPImage,
+		execution.WorkerZAPActiveImageKey: cfg.WorkerZAPActiveImage,
+		execution.WorkerNuclei:            cfg.WorkerNucleiImage,
+		execution.WorkerSourceAudit:       cfg.WorkerSourceAuditImage,
+	}, lockedDigests, logger)
+	ghHandler := handlers.NewGitHubHandler(ghSvc, logger)
+
 	srv := httpapi.NewServerWithDeps(cfg, logger, httpapi.Dependencies{
-		DB:                     db,
-		AuthSvc:                authSvc,
-		AuthHandler:            authHandler,
-		AuditHandler:           auditHandler,
-		ProjectHandler:         projectHandler,
-		TargetHandler:          targetHandler,
-		ScopeHandler:           scopeHandler,
-		TargetAccountHandler:   targetAccountHandler,
-		AIModelHandler:         aiModelHandler,
-		FeatureHandler:         featureHandler,
-		ExplorationHandler:     explorationHandler,
-		PlanHandler:            planHandler,
-		TestCaseHandler:        testCaseHandler,
-		ApprovalHandler:        approvalHandler,
-		ExecutionHandler:       execHandler,
-		EvidenceHandler:        evidenceHandler,
-		DefectHandler:          defectHandler,
-		SecurityFindingHandler: secFindingHandler,
-		SourceAuditHandler:     srcAuditHandler,
-		ReportHandler:          reportHandler,
-		WorkerTokenVerifier:    workerTokenIssuer.Verifier(),
-		WorkerIngestHandler:    workerIngestHandler,
+		DB:                       db,
+		AuthSvc:                  authSvc,
+		AuthHandler:              authHandler,
+		AuditHandler:             auditHandler,
+		DashboardHandler:         dashboardHandler,
+		GovernanceHandler:        governanceHandler,
+		AIAssistantHandler:       aiAssistantHandler,
+		SecurityMultiToolHandler: secMultiToolHandler,
+		GitHubHandler:            ghHandler,
+		ProjectHandler:           projectHandler,
+		TargetHandler:            targetHandler,
+		ScopeHandler:             scopeHandler,
+		TargetAccountHandler:     targetAccountHandler,
+		AIModelHandler:           aiModelHandler,
+		FeatureHandler:           featureHandler,
+		ExplorationHandler:       explorationHandler,
+		PlanHandler:              planHandler,
+		TestCaseHandler:          testCaseHandler,
+		ApprovalHandler:          approvalHandler,
+		ExecutionHandler:         execHandler,
+		ExploitationHandler:      exploitHandler,
+		EvidenceHandler:          evidenceHandler,
+		DefectHandler:            defectHandler,
+		SecurityFindingHandler:   secFindingHandler,
+		SourceAuditHandler:       srcAuditHandler,
+		UnifiedFindingsHandler:   unifiedFindingsHandler,
+		ReportHandler:            reportHandler,
+		AutonomousTurnHandler:    autonomousTurnHandler,
+		WorkerTokenVerifier:      workerTokenIssuer.Verifier(),
+		WorkerIngestHandler:      workerIngestHandler,
 	})
 
 	schedCtx, cancelSched := context.WithCancel(ctx)

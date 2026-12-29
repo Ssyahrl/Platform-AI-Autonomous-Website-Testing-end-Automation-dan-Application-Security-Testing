@@ -336,8 +336,8 @@ func main() {
 }
 
 func TestPlaywrightAutoRegistrationEndToEndAndFunctionalReuseE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const labIP = "172.29.0.71"
@@ -487,7 +487,6 @@ func TestPlaywrightAutoRegistrationEndToEndAndFunctionalReuseE2E(t *testing.T) {
 
 	// Verify screenshot evidence persisted & zero plaintext password leaked anywhere!
 	var evidenceCount int
-	var evidencePaths []string
 	evRows, err := h.db.QueryContext(ctx,
 		`SELECT e.storage_path FROM evidence e
 		 JOIN execution_results er ON er.id = e.execution_result_id
@@ -500,7 +499,6 @@ func TestPlaywrightAutoRegistrationEndToEndAndFunctionalReuseE2E(t *testing.T) {
 	for evRows.Next() {
 		var sp string
 		_ = evRows.Scan(&sp)
-		evidencePaths = append(evidencePaths, sp)
 		evidenceCount++
 	}
 	_ = evRows.Close()
@@ -633,8 +631,8 @@ func TestPlaywrightAutoRegistrationEndToEndAndFunctionalReuseE2E(t *testing.T) {
 }
 
 func TestPlaywrightAutoRegistrationGuardsBarriersFailuresAndCleanupE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	mgr, vault, _, _ := newExplorationTestManager(t, rt, h)

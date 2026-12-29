@@ -906,8 +906,19 @@ func TestExecutionStreamingRealDockerDummyWorkerE2E(t *testing.T) {
 	if os.Getenv("SENTRIQ_SKIP_DOCKER_TESTS") == "1" {
 		t.Skip("SENTRIQ_SKIP_DOCKER_TESTS=1")
 	}
+	ih := setupIngestHTTPTest(t, 1024*1024)
+	ownerScope, err := internalruntime.ResolveDBScopeFromSQL(context.Background(), ih.db, "")
+	if err != nil {
+		t.Fatalf("ResolveDBScopeFromSQL: %v", err)
+	}
+	ownerInst, err := internalruntime.GenerateInstanceID("mgr-stream")
+	if err != nil {
+		t.Fatalf("GenerateInstanceID: %v", err)
+	}
 	rt, err := internalruntime.NewDockerRuntime(internalruntime.DockerRuntimeConfig{
 		AllowedInternalNetwork: internalruntime.DefaultWorkerInternalNetwork,
+		OwnerDBScope:           ownerScope,
+		OwnerInstanceID:        ownerInst,
 	})
 	if err != nil {
 		t.Skipf("NewDockerRuntime unavailable: %v", err)
@@ -920,7 +931,6 @@ func TestExecutionStreamingRealDockerDummyWorkerE2E(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	ih := setupIngestHTTPTest(t, 1024*1024)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	origin := "http://127.0.0.1:5173"
@@ -1047,6 +1057,8 @@ func TestExecutionStreamingRealDockerDummyWorkerE2E(t *testing.T) {
 			WorkerID:      "w-docker-e2e",
 			AttemptNumber: job.AttemptNumber,
 			WorkerType:    "playwright",
+			DBScope:       ownerScope,
+			InstanceID:    ownerInst,
 		},
 		Security:  internalruntime.DefaultSecurityConfig(execNet.Name),
 		Resources: internalruntime.DefaultResourcePolicy(),

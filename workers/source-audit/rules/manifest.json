@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "rulesets": [
+    {
+      "id": "gitleaks",
+      "tool": "gitleaks",
+      "file": "gitleaks.toml",
+      "sha256": "d0283bd1e903d305f45bc9290f1f1dc22ec8cdaaef7679741f865482ff707dd3",
+      "version": "1.0.0",
+      "reviewed": true,
+      "provenance": "sentriq-internal-pinned"
+    },
+    {
+      "id": "semgrep-sentriq",
+      "tool": "semgrep",
+      "file": "semgrep-sentriq.yaml",
+      "sha256": "44a34df361b6e2b4e65594dcc6e09baaa7562fe5e99176943975c1094e1592a0",
+      "version": "1.0.0",
+      "reviewed": true,
+      "provenance": "sentriq-internal-pinned"
+    }
+  ]
+}

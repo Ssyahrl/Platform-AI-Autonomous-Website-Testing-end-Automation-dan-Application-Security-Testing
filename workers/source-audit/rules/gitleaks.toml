@@ -1,0 +1,36 @@
+title = "SENTRIQ Pinned Gitleaks Ruleset (E7-T04)"
+
+[extend]
+useDefault = false
+
+[[rules]]
+id = "sentriq-aws-access-key-id"
+description = "Potential AWS Access Key ID detected"
+regex = '''\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b'''
+tags = ["key", "aws", "secret"]
+
+[[rules]]
+id = "sentriq-github-token"
+description = "Potential GitHub Personal Access Token detected"
+regex = '''\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b'''
+tags = ["key", "github", "token"]
+
+[[rules]]
+id = "sentriq-private-key-header"
+description = "Potential private key block detected"
+regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'''
+tags = ["key", "private-key"]
+
+[[rules]]
+id = "sentriq-generic-api-key"
+description = "Potential hardcoded API key or secret token assignment detected"
+regex = '''(?i)\b(?:api_?key|access_?token|auth_?token|client_?secret|secret_?key)\s*[:=]\s*["']([A-Za-z0-9_\-./+=]{16,})["']'''
+secretGroup = 1
+tags = ["secret", "api-key"]
+
+[[rules]]
+id = "sentriq-db-url-password"
+description = "Potential database connection string containing embedded password"
+regex = '''(?i)(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/"']+:([^@\s/"']{6,})@'''
+secretGroup = 1
+tags = ["secret", "database"]

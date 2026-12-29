@@ -16,13 +16,52 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/http/httpx"
 	"github.com/sentriq/sentriq/apps/api/internal/http/middleware"
 	"github.com/sentriq/sentriq/apps/api/internal/project"
+	"github.com/sentriq/sentriq/apps/api/internal/secassessment"
 	"github.com/sentriq/sentriq/apps/api/internal/sourceaudit"
+	"github.com/sentriq/sentriq/services/ai-orchestrator/agents"
+	"github.com/sentriq/sentriq/services/ai-orchestrator/vulnintel"
 )
+
+// RepoRootResolver locates an authorized, read-only local repository snapshot for a finding.
+// When a temporary directory is returned, cleanup is invoked after review finishes.
+type RepoRootResolver func(ctx context.Context, projectID, findingID string) (repoDir string, cleanup func(), err error)
 
 // SourceAuditHandler serves /projects/{projectId}/source-audit-findings* and /source-audit-findings/{findingId} endpoints.
 type SourceAuditHandler struct {
-	svc    *sourceaudit.Service
-	logger *slog.Logger
+	svc              *sourceaudit.Service
+	verStore         *secassessment.VerificationStore
+	verifier         *secassessment.AIIdentifierVerifier
+	blobVerifier     secassessment.BlobIntegrityVerifier
+	repoRootResolver RepoRootResolver
+	localRepoRoot    string
+	logger           *slog.Logger
+}
+
+// WithRepoRootResolver attaches a resolver that locates the actual local repository snapshot
+// used to extract bounded AST/cross-file context and verify cited file/line ranges.
+func (h *SourceAuditHandler) WithRepoRootResolver(fn RepoRootResolver) *SourceAuditHandler {
+	h.repoRootResolver = fn
+	return h
+}
+
+// WithLocalRepoRoot attaches an optional fixed local repository directory for AST context
+// extraction and real disk line verification (empty = fail-closed needs_validation).
+func (h *SourceAuditHandler) WithLocalRepoRoot(dir string) *SourceAuditHandler {
+	h.localRepoRoot = strings.TrimSpace(dir)
+	return h
+}
+
+// WithBlobVerifier attaches optional physical LocalFSStore re-hashing for Stage 3 Proof of Impact.
+func (h *SourceAuditHandler) WithBlobVerifier(bv secassessment.BlobIntegrityVerifier) *SourceAuditHandler {
+	h.blobVerifier = bv
+	return h
+}
+
+// WithVerification attaches the append-only VerificationStore and AIIdentifierVerifier.
+func (h *SourceAuditHandler) WithVerification(store *secassessment.VerificationStore, verifier *secassessment.AIIdentifierVerifier) *SourceAuditHandler {
+	h.verStore = store
+	h.verifier = verifier
+	return h
 }
 
 func NewSourceAuditHandler(svc *sourceaudit.Service, logger *slog.Logger) *SourceAuditHandler {
@@ -93,6 +132,187 @@ func (h *SourceAuditHandler) LookupOwner(ctx context.Context, r *http.Request) (
 		return "", middleware.ErrResourceNotFound
 	}
 	return ownerID, err
+}
+
+// HandleGetLatestVerification serves GET /api/v1/source-audit-findings/{findingId}/verification.
+func (h *SourceAuditHandler) HandleGetLatestVerification(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Source audit finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_verification_lookup_failed", err)
+		return
+	}
+	serveGetLatestVerification(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleListVerificationHistory serves GET /api/v1/source-audit-findings/{findingId}/verification/history.
+func (h *SourceAuditHandler) HandleListVerificationHistory(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Source audit finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_verification_history_lookup_failed", err)
+		return
+	}
+	serveListVerificationHistory(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleVerifyIdentifiers serves POST /api/v1/source-audit-findings/{findingId}/verify-identifiers.
+func (h *SourceAuditHandler) HandleVerifyIdentifiers(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Source audit finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_verify_identifiers_lookup_failed", err)
+		return
+	}
+	serveVerifyIdentifiers(w, r, h.verStore, h.verifier, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleValidateEvidence serves POST /api/v1/source-audit-findings/{findingId}/validate-evidence (Stage 3 PoI).
+func (h *SourceAuditHandler) HandleValidateEvidence(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_stage3_lookup_failed", err)
+		return
+	}
+	var reg *vulnintel.Registry
+	if h.verifier != nil {
+		reg = h.verifier.Registry
+	}
+	serveValidateEvidence(w, r, h.verStore, reg, h.blobVerifier, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleConfirm serves POST /api/v1/source-audit-findings/{findingId}/confirm (Stage 4 human confirmation).
+func (h *SourceAuditHandler) HandleConfirm(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_confirm_lookup_failed", err)
+		return
+	}
+	serveConfirmFinding(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleStatusOverride serves POST /api/v1/source-audit-findings/{findingId}/status-override (Stage 4 human override).
+func (h *SourceAuditHandler) HandleStatusOverride(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_override_lookup_failed", err)
+		return
+	}
+	serveStatusOverride(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSourceAuditFindings, det.ID, h.logger)
+}
+
+// HandleReview serves POST /api/v1/source-audit-findings/{findingId}/review (E9-D02 SourceAuditAgent).
+func (h *SourceAuditHandler) HandleReview(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "source_audit_review_lookup_failed", err)
+		return
+	}
+	ls, le := 0, 0
+	if det.LineStart != nil {
+		ls = *det.LineStart
+	}
+	if det.LineEnd != nil {
+		le = *det.LineEnd
+	}
+	sev := ""
+	if det.Severity != nil {
+		sev = *det.Severity
+	}
+	in := agents.SourceAuditFindingInput{
+		FindingID:        det.ID,
+		Analyzer:         det.AnalyzerSource,
+		RuleID:           det.FindingCategory,
+		Category:         det.FindingCategory,
+		ProposedSeverity: sev,
+		Title:            det.Title,
+		FilePath:         det.FilePath,
+		LineStart:        ls,
+		LineEnd:          le,
+		CommitSHA:        det.CommitSHA,
+		SnippetRedacted:  det.CodeSnippetRedacted,
+		Description:      det.Rationale,
+		Remediation:      det.Remediation,
+		PrivacyLevel:     agents.PrivacyConfidential,
+	}
+	timeout := agents.DefaultSourceAuditTimeout
+	if h.verifier != nil && h.verifier.LocalTimeout > 0 {
+		timeout = h.verifier.LocalTimeout
+	}
+	repoDir := ""
+	var repoCleanup func()
+	if h.repoRootResolver != nil {
+		if resolved, cl, rErr := h.repoRootResolver(r.Context(), det.ProjectID, det.ID); rErr == nil && strings.TrimSpace(resolved) != "" {
+			repoDir = strings.TrimSpace(resolved)
+			repoCleanup = cl
+		}
+	}
+	if repoDir == "" && h.localRepoRoot != "" {
+		repoDir = h.localRepoRoot
+	}
+	if repoCleanup != nil {
+		defer repoCleanup()
+	}
+
+	var verifyLine agents.RepoLineVerifier
+	if repoDir != "" {
+		snap := agents.ExtractBoundedCodeContext(repoDir, det.FilePath, ls, le, det.AnalyzerSource)
+		in.CodeContext = &snap
+		verifyLine = func(relPath string, start, end int) bool {
+			return relPath == det.FilePath && agents.VerifyRepoLineRange(repoDir, relPath, start, end)
+		}
+	} else {
+		in.CodeContext = &agents.CodeContextSnapshot{
+			ContextComplete: false,
+			MissingReason:   "repo_snapshot_unavailable",
+		}
+		verifyLine = func(string, int, int) bool { return false }
+	}
+	serveReviewSourceAuditFinding(w, r, h.verifier, in, verifyLine, timeout)
 }
 
 func (h *SourceAuditHandler) HandleList(w http.ResponseWriter, r *http.Request) {

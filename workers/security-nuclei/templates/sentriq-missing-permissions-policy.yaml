@@ -1,0 +1,30 @@
+id: sentriq-missing-permissions-policy
+
+info:
+  name: Missing Permissions-Policy Header
+  author: sentriq
+  severity: info
+  description: The HTTP response does not declare a Permissions-Policy header restricting browser feature access.
+  remediation: Configure a least-privilege Permissions-Policy header for unused browser APIs.
+  classification:
+    cwe-id: CWE-693
+  metadata:
+    sentriq_class: SAFE_PASSIVE
+    owasp: A05:2021
+  tags: sentriq,passive,headers,misconfig
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: header
+        words:
+          - "permissions-policy"
+        case-insensitive: true
+        negative: true

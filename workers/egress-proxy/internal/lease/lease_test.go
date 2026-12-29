@@ -153,3 +153,85 @@ func TestStoreRegisterAuthenticateRevokeAndConcurrency(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestAllowedAuthPostPathsStrictEnforcement(t *testing.T) {
+	t.Parallel()
+	pol, err := ssrf.NewIPPolicy(ssrf.DefaultLabSubnetCIDR, ssrf.DefaultWorkerInternalSubnetCIDR)
+	if err != nil {
+		t.Fatalf("NewIPPolicy: %v", err)
+	}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	store := NewStore(pol, func() time.Time { return now })
+
+	execID := "22222222-2222-4222-8222-222222222222"
+	token := strings.Repeat("b", 48)
+
+	// Invalid auth POST paths must fail closed at registration.
+	for _, bad := range [][]string{
+		{"/login*"},
+		{"/../login"},
+		{"/login?next=/dashboard"},
+		{"/"},
+		{"login"},
+		{"/a", "/b", "/c", "/d", "/e", "/f", "/g"},
+	} {
+		if _, err := store.Register(RegisterRequest{
+			ExecutionID:          execID,
+			Token:                token,
+			IsPrivateLab:         true,
+			PrivateLabEndpoints:  []ssrf.LabEndpoint{{Host: "dummy-shop.lab", IP: "172.29.0.68", Port: 3000}},
+			AllowedHosts:         []string{"dummy-shop.lab:3000"},
+			IncludePaths:         []string{"/*"},
+			ExcludePaths:         []string{"/admin/*"},
+			AllowedMethods:       []string{"GET", "HEAD"},
+			AllowedAuthPostPaths: bad,
+			TTLSeconds:           120,
+		}); !errors.Is(err, ErrInvalidLease) {
+			t.Fatalf("bad allowed_auth_post_paths=%v: err=%v, want ErrInvalidLease", bad, err)
+		}
+	}
+
+	if _, err := store.Register(RegisterRequest{
+		ExecutionID:          execID,
+		Token:                token,
+		IsPrivateLab:         true,
+		PrivateLabEndpoints:  []ssrf.LabEndpoint{{Host: "dummy-shop.lab", IP: "172.29.0.68", Port: 3000}},
+		AllowedHosts:         []string{"dummy-shop.lab:3000"},
+		IncludePaths:         []string{"/*"},
+		ExcludePaths:         []string{"/admin/*"},
+		AllowedMethods:       []string{"GET", "HEAD"},
+		AllowedAuthPostPaths: []string{"/login", "/logout"},
+		TTLSeconds:           120,
+	}); err != nil {
+		t.Fatalf("Register valid auth post paths: %v", err)
+	}
+
+	entry, err := store.Authenticate(execID, token)
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+
+	mustAllow := func(method, raw string) {
+		t.Helper()
+		u, _ := url.Parse(raw)
+		if _, err := store.CheckHTTPRequest(entry, method, u); err != nil {
+			t.Fatalf("expected ALLOW %s %s, got %v", method, raw, err)
+		}
+	}
+	mustDeny := func(method, raw string) {
+		t.Helper()
+		u, _ := url.Parse(raw)
+		if _, err := store.CheckHTTPRequest(entry, method, u); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("expected DENY %s %s, got %v", method, raw, err)
+		}
+	}
+
+	mustAllow("POST", "http://dummy-shop.lab:3000/login")
+	mustAllow("POST", "http://dummy-shop.lab:3000/logout")
+	mustAllow("GET", "http://dummy-shop.lab:3000/dashboard")
+	mustDeny("POST", "http://dummy-shop.lab:3000/checkout")
+	mustDeny("POST", "http://dummy-shop.lab:3000/register")
+	mustDeny("POST", "http://dummy-shop.lab:3000/admin/login")
+	mustDeny("POST", "http://dummy-shop.lab:3000/login/extra")
+	mustDeny("DELETE", "http://dummy-shop.lab:3000/login")
+}

@@ -89,6 +89,8 @@ func TestDockerRuntimeRealEngineIntegration(t *testing.T) {
 
 	rt, err := runtime.NewDockerRuntime(runtime.DockerRuntimeConfig{
 		AllowedInternalNetwork: runtime.DefaultWorkerInternalNetwork,
+		OwnerDBScope:           testDBScope,
+		OwnerInstanceID:        testInstanceID,
 	}, runtime.WithObserver(obs))
 	if err != nil {
 		t.Fatalf("NewDockerRuntime: %v", err)
@@ -157,6 +159,8 @@ test ! -e /var/run/docker.sock`,
 				WorkerID:      "it-worker-1",
 				AttemptNumber: 1,
 				WorkerType:    "nuclei",
+				DBScope:       testDBScope,
+				InstanceID:    testInstanceID,
 			},
 			Security:  runtime.DefaultSecurityConfig(netMode),
 			Resources: runtime.DefaultResourcePolicy(),
@@ -265,6 +269,8 @@ test ! -e /var/run/docker.sock`,
 		if _, err := rawCli.NetworkInspect(ctx, "sentriq-lab-targets", network.InspectOptions{}); err == nil {
 			rtBadNet, err := runtime.NewDockerRuntime(runtime.DockerRuntimeConfig{
 				AllowedInternalNetwork: "sentriq-lab-targets",
+				OwnerDBScope:           testDBScope,
+				OwnerInstanceID:        testInstanceID,
 			})
 			if err != nil {
 				t.Fatalf("NewDockerRuntime(sentriq-lab-targets): %v", err)

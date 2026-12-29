@@ -14,6 +14,7 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/plan"
 	"github.com/sentriq/sentriq/apps/api/internal/planhash"
 	"github.com/sentriq/sentriq/apps/api/internal/project"
+	"github.com/sentriq/sentriq/apps/api/internal/secassessment"
 )
 
 const (
@@ -393,6 +394,18 @@ func BuildJobSpec(verified VerifiedExecutionContext, opts JobSpecBuildOptions) (
 	if job.TimeoutSeconds < MinTimeoutSeconds || job.TimeoutSeconds > MaxTimeoutSeconds {
 		return JobSpec{}, fmt.Errorf("%w: timeout_seconds out of bounds (%d)", ErrValidation, job.TimeoutSeconds)
 	}
+	if job.Module == ModuleSecurity || snap.Plan.Module == ModuleSecurity {
+		if parsedURL, pErr := url.Parse(snap.Target.CanonicalURL); pErr == nil && parsedURL.Host != "" {
+			if bad, reason := secassessment.IsForbiddenInternalOrDBHostPort(parsedURL.Host); bad {
+				return JobSpec{}, fmt.Errorf("%w: security target host %q forbidden (%s)", ErrScopeViolation, parsedURL.Host, reason)
+			}
+		}
+		for _, allowedHost := range snap.Scope.AllowedHosts {
+			if bad, reason := secassessment.IsForbiddenInternalOrDBHostPort(allowedHost); bad {
+				return JobSpec{}, fmt.Errorf("%w: security allowed_hosts entry %q forbidden (%s)", ErrScopeViolation, allowedHost, reason)
+			}
+		}
+	}
 
 	if opts.AuthSecretFile != "" && !containerSecretRegex.MatchString(opts.AuthSecretFile) {
 		return JobSpec{}, fmt.Errorf("%w: invalid auth_secret_file mount path", ErrInvalidSecretRef)
@@ -620,8 +633,18 @@ func validateSnapshotTargetAndScope(snap planhash.PlanSnapshot) error {
 	if snap.Target.TargetType == "github_repo" && strings.ToLower(parsedURL.Hostname()) != "github.com" {
 		return fmt.Errorf("%w: github_repo target must use github.com", ErrScopeViolation)
 	}
-	if snap.Plan.Module == ModuleSecurity && snap.Plan.ScanMode == "active" && !snap.Scope.AllowActiveScan {
-		return fmt.Errorf("%w: active scan requires scope.allow_active_scan=true", ErrScopeViolation)
+	if snap.Plan.Module == ModuleSecurity {
+		if bad, reason := secassessment.IsForbiddenInternalOrDBHostPort(parsedURL.Host); bad {
+			return fmt.Errorf("%w: security target host %q forbidden (%s)", ErrScopeViolation, parsedURL.Host, reason)
+		}
+		for _, allowedHost := range snap.Scope.AllowedHosts {
+			if bad, reason := secassessment.IsForbiddenInternalOrDBHostPort(allowedHost); bad {
+				return fmt.Errorf("%w: security allowed_hosts entry %q forbidden (%s)", ErrScopeViolation, allowedHost, reason)
+			}
+		}
+		if snap.Plan.ScanMode == "active" && !snap.Scope.AllowActiveScan {
+			return fmt.Errorf("%w: active scan requires scope.allow_active_scan=true", ErrScopeViolation)
+		}
 	}
 	if len(snap.Scope.IncludePaths) == 0 || len(snap.Scope.AllowedMethods) == 0 {
 		return fmt.Errorf("%w: scope include_paths and allowed_methods must not be empty", ErrScopeViolation)
@@ -690,6 +713,19 @@ func collectValidatedSecretRefs(snap planhash.PlanSnapshot, cases []FrozenTestCa
 			return nil, nil, err
 		}
 		addRef(ref)
+	}
+
+	// E6-T02c: stage target_account credentials via Vault for opt-in authenticated discovery plans (no scenarios).
+	if acctID != nil && snap.Plan.Module == ModuleExploration {
+		if rawAuth, ok := snap.Plan.Parameters["auth_discovery"].(map[string]any); ok {
+			if enabled, _ := rawAuth["enabled"].(bool); enabled {
+				ref, err := ParseSecretRef("account:"+*acctID+".all", snap.Target.ID, acctID)
+				if err != nil {
+					return nil, nil, err
+				}
+				addRef(ref)
+			}
+		}
 	}
 
 	for _, tc := range cases {

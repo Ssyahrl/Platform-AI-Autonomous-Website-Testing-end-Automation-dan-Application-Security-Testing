@@ -94,6 +94,18 @@ func TestRuntimeConfigValidation(t *testing.T) {
 	if cfg.DockerInternalNetwork != "sentriq-worker-internal" || cfg.WorkerMaxMemoryMB != 3584 || cfg.WorkerMaxPidsLimit != 512 {
 		t.Fatalf("unexpected default runtime config: %+v", cfg)
 	}
+	if !cfg.ExecutionManagerEnabled {
+		t.Fatal("expected ExecutionManagerEnabled to default to true in development")
+	}
+	if cfgTest, err := config.LoadFromEnv(baseEnv(map[string]string{"SENTRIQ_ENV": "test"})); err != nil || cfgTest.ExecutionManagerEnabled {
+		t.Fatalf("expected ExecutionManagerEnabled default false in test, got (%v, %v)", cfgTest.ExecutionManagerEnabled, err)
+	}
+	if cfgProd, err := config.LoadFromEnv(baseEnv(map[string]string{"SENTRIQ_ENV": "production"})); err != nil || cfgProd.ExecutionManagerEnabled {
+		t.Fatalf("expected ExecutionManagerEnabled default false in production, got (%v, %v)", cfgProd.ExecutionManagerEnabled, err)
+	}
+	if cfgOff, err := config.LoadFromEnv(baseEnv(map[string]string{"SENTRIQ_EXECUTION_MANAGER_ENABLED": "false"})); err != nil || cfgOff.ExecutionManagerEnabled {
+		t.Fatalf("expected explicit SENTRIQ_EXECUTION_MANAGER_ENABLED=false honored, got (%v, %v)", cfgOff.ExecutionManagerEnabled, err)
+	}
 
 	for _, badNet := range []string{"host", "bridge", "default", "none"} {
 		if _, err := config.LoadFromEnv(baseEnv(map[string]string{"SENTRIQ_DOCKER_INTERNAL_NET": badNet})); err == nil {
@@ -151,5 +163,106 @@ func TestRuntimeConfigValidation(t *testing.T) {
 
 	if _, err := config.LoadFromEnv(baseEnv(map[string]string{"SENTRIQ_WORKER_MAX_MEMORY_MB": "16384"})); err == nil {
 		t.Fatal("expected excessive SENTRIQ_WORKER_MAX_MEMORY_MB rejected")
+	}
+}
+
+func parseImagesLockRefs(t *testing.T, lockPath string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("read images.lock: %v", err)
+	}
+	type lockEntry struct {
+		repo   string
+		tag    string
+		digest string
+	}
+	entries := map[string]*lockEntry{}
+	cur := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[images.") && strings.HasSuffix(line, "]") {
+			cur = strings.TrimSuffix(strings.TrimPrefix(line, "[images."), "]")
+			entries[cur] = &lockEntry{}
+			continue
+		}
+		if cur == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(parts[0])
+		v := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
+		switch k {
+		case "repository":
+			entries[cur].repo = v
+		case "tag":
+			entries[cur].tag = v
+		case "digest":
+			entries[cur].digest = v
+		}
+	}
+	out := make(map[string]string, len(entries))
+	for name, e := range entries {
+		if e.repo == "" || e.tag == "" || e.digest == "" {
+			t.Fatalf("incomplete lock entry %s: %+v", name, e)
+		}
+		out[name] = e.repo + ":" + e.tag + "@" + e.digest
+	}
+	return out
+}
+
+func TestDefaultPinnedImagesMatchImagesLockAndFailClosed(t *testing.T) {
+	lockRefs := parseImagesLockRefs(t, filepath.Join("..", "..", "..", "..", "deploy", "images.lock"))
+	cfg, err := config.LoadFromEnv(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("default LoadFromEnv failed: %v", err)
+	}
+
+	checks := []struct {
+		lockKey string
+		envKey  string
+		got     string
+	}{
+		{"egress_proxy", "SENTRIQ_EGRESS_PROXY_IMAGE", cfg.EgressProxyImage},
+		{"automation_playwright", "SENTRIQ_WORKER_PLAYWRIGHT_IMAGE", cfg.WorkerPlaywrightImage},
+		{"security_zap", "SENTRIQ_WORKER_ZAP_IMAGE", cfg.WorkerZAPImage},
+		{"security_zap_active", "SENTRIQ_WORKER_ZAP_ACTIVE_IMAGE", cfg.WorkerZAPActiveImage},
+		{"security_nuclei", "SENTRIQ_WORKER_NUCLEI_IMAGE", cfg.WorkerNucleiImage},
+		{"source_audit", "SENTRIQ_WORKER_SOURCE_AUDIT_IMAGE", cfg.WorkerSourceAuditImage},
+		{"pdf_renderer", "SENTRIQ_WORKER_PDF_RENDERER_IMAGE", cfg.WorkerPDFRendererImage},
+	}
+
+	for _, c := range checks {
+		want, ok := lockRefs[c.lockKey]
+		if !ok {
+			t.Fatalf("missing [images.%s] in deploy/images.lock", c.lockKey)
+		}
+		if c.got != want {
+			t.Fatalf("config default for %s mismatch:\n got: %s\nwant: %s", c.lockKey, c.got, want)
+		}
+		// Unpinned or mutable tags must fail closed.
+		unpinned := strings.SplitN(want, "@", 2)[0]
+		if _, err := config.LoadFromEnv(func(k string) string {
+			if k == c.envKey {
+				return unpinned
+			}
+			return ""
+		}); err == nil {
+			t.Fatalf("expected unpinned %s=%q to fail closed", c.envKey, unpinned)
+		}
+		if _, err := config.LoadFromEnv(func(k string) string {
+			if k == c.envKey {
+				return "sentriq/evil:latest"
+			}
+			return ""
+		}); err == nil {
+			t.Fatalf("expected mutable :latest tag for %s to fail closed", c.envKey)
+		}
 	}
 }

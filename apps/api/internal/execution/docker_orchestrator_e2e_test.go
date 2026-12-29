@@ -3,6 +3,7 @@ package execution_test
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -11,11 +12,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,17 +33,112 @@ import (
 
 const (
 	e2eWorkerBaseImage  = "sentriq/worker-base:0.1.0@sha256:e04d72451aaa8ab7e064cb418d6411cf13a38c9104921bd7dc7cee868aa9aae7"
-	e2eEgressProxyImage = "sentriq/egress-proxy:0.1.0@sha256:acf2b8e4232df41c90efadbf413b232466addeb195b34186611ab318b2503a1d"
+	e2eEgressProxyImage = "sentriq/egress-proxy:0.1.0@sha256:5d3c639f429d5960191732d1a1e7d3cffe344d5391198d813cb24e4276dd4e8a"
 	e2eAlpineImage      = "docker.io/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"
 )
 
-func requireOrchestratorDockerSetup(t *testing.T) *runtime.DockerRuntime {
+var (
+	labIPAllocMu  sync.Mutex
+	claimedLabIPs = map[string]struct{}{}
+)
+
+// allocateUnusedLabIP inspects sentriq-lab-targets and selects a free IPv4 address
+// that does not collide with pre-existing containers (e.g., sentriq-orch-lab-219404)
+// or concurrent in-process test claims.
+func allocateUnusedLabIP(t *testing.T) string {
+	t.Helper()
+	labIPAllocMu.Lock()
+	defer labIPAllocMu.Unlock()
+
+	netOut, err := exec.Command("docker", "network", "inspect", runtime.DefaultLabTargetsNetwork,
+		"--format", "{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{end}}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("inspect %s subnet: %v\n%s", runtime.DefaultLabTargetsNetwork, err, string(netOut))
+	}
+	fields := strings.Fields(strings.TrimSpace(string(netOut)))
+	if len(fields) < 1 {
+		t.Fatalf("missing subnet for %s: %q", runtime.DefaultLabTargetsNetwork, string(netOut))
+	}
+	prefix, err := netip.ParsePrefix(fields[0])
+	if err != nil || !prefix.Addr().Is4() {
+		t.Fatalf("invalid IPv4 subnet %q for %s: %v", fields[0], runtime.DefaultLabTargetsNetwork, err)
+	}
+	used := map[string]struct{}{}
+	if len(fields) >= 2 {
+		used[fields[1]] = struct{}{}
+	}
+	usedOut, err := exec.Command("docker", "network", "inspect", runtime.DefaultLabTargetsNetwork,
+		"--format", "{{range $id,$c := .Containers}}{{$c.IPv4Address}} {{end}}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("inspect %s containers: %v\n%s", runtime.DefaultLabTargetsNetwork, err, string(usedOut))
+	}
+	for _, entry := range strings.Fields(strings.TrimSpace(string(usedOut))) {
+		ipPart, _, _ := strings.Cut(entry, "/")
+		if ipPart != "" {
+			used[ipPart] = struct{}{}
+		}
+	}
+	for ip := range claimedLabIPs {
+		used[ip] = struct{}{}
+	}
+
+	baseOct := prefix.Addr().As4()
+	tryOctet := func(last byte) (string, bool) {
+		addr := netip.AddrFrom4([4]byte{baseOct[0], baseOct[1], baseOct[2], last})
+		if !prefix.Contains(addr) {
+			return "", false
+		}
+		s := addr.String()
+		if _, busy := used[s]; busy {
+			return "", false
+		}
+		return s, true
+	}
+	for last := 60; last <= 250; last++ {
+		if ip, ok := tryOctet(byte(last)); ok {
+			claimedLabIPs[ip] = struct{}{}
+			t.Cleanup(func() {
+				labIPAllocMu.Lock()
+				delete(claimedLabIPs, ip)
+				labIPAllocMu.Unlock()
+			})
+			return ip
+		}
+	}
+	for last := 2; last < 60; last++ {
+		if ip, ok := tryOctet(byte(last)); ok {
+			claimedLabIPs[ip] = struct{}{}
+			t.Cleanup(func() {
+				labIPAllocMu.Lock()
+				delete(claimedLabIPs, ip)
+				labIPAllocMu.Unlock()
+			})
+			return ip
+		}
+	}
+	t.Fatalf("no unused IPv4 addresses available in %s (%s)", runtime.DefaultLabTargetsNetwork, prefix.String())
+	return ""
+}
+
+func requireOrchestratorDockerSetupForDB(t *testing.T, db *sql.DB) *runtime.DockerRuntime {
 	t.Helper()
 	if os.Getenv("SENTRIQ_SKIP_DOCKER_TESTS") == "1" {
 		t.Skip("SENTRIQ_SKIP_DOCKER_TESTS=1")
 	}
+	scopeCtx, scopeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer scopeCancel()
+	ownerScope, err := runtime.ResolveDBScopeFromSQL(scopeCtx, db, "")
+	if err != nil {
+		t.Fatalf("ResolveDBScopeFromSQL: %v", err)
+	}
+	ownerInst, err := runtime.GenerateInstanceID("mgr-e2e")
+	if err != nil {
+		t.Fatalf("GenerateInstanceID: %v", err)
+	}
 	rt, err := runtime.NewDockerRuntime(runtime.DockerRuntimeConfig{
 		AllowedInternalNetwork: runtime.DefaultWorkerInternalNetwork,
+		OwnerDBScope:           ownerScope,
+		OwnerInstanceID:        ownerInst,
 	})
 	if err != nil {
 		t.Skipf("NewDockerRuntime unavailable: %v", err)
@@ -275,7 +373,17 @@ func newTestManagerForE2E(
 	if err != nil {
 		t.Fatalf("NewDispatchOrchestrator: %v", err)
 	}
+	var mgrID, dbScope string
+	if scoped, ok := rt.(interface {
+		OwnerDBScope() string
+		OwnerInstanceID() string
+	}); ok {
+		dbScope = scoped.OwnerDBScope()
+		mgrID = scoped.OwnerInstanceID()
+	}
 	mgr, err := execution.NewManager(h.execSvc, h.execRepo, orch, rt, execution.ManagerConfig{
+		ManagerID:             mgrID,
+		DBScope:               dbScope,
 		WorkDir:               workDir,
 		WorkerUser:            testWorkerUserFromProcess(),
 		EgressProxyImage:      e2eEgressProxyImage,
@@ -330,12 +438,12 @@ func waitForJobStatus(t *testing.T, svc *execution.Service, jobID string, wantSt
 }
 
 func TestOrchestratorRealDockerE2EFullLifecycleAndIsolation(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	svc, _, blobStore, _ := setupIngestionService(t, h)
 	_ = svc
 
-	const labIP = "172.29.0.56"
+	labIP := allocateUnusedLabIP(t)
 	startDummyLabHTTPContainer(t, labIP)
 
 	// Start a real Control Plane HTTP server on localhost to verify workers CANNOT reach :controlPort.
@@ -536,11 +644,11 @@ EOF
 }
 
 func TestOrchestratorConcurrentDualWorkersIsolationAndSemaphores(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
-	const labIP = "172.29.0.57"
+	labIP := allocateUnusedLabIP(t)
 	startDummyLabHTTPContainer(t, labIP)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -679,11 +787,11 @@ EOF
 }
 
 func TestOrchestratorCancelTimeoutSymlinkAndOrphanRecovery(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
-	const labIP = "172.29.0.58"
+	labIP := allocateUnusedLabIP(t)
 	startDummyLabHTTPContainer(t, labIP)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -815,11 +923,11 @@ EOF
 }
 
 func TestE5T04CStreamingIngestionQuotaAndFailureDiagnosticsE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	_, _, blobStore, _ := setupIngestionService(t, h)
 
-	const labIP = "172.29.0.59"
+	labIP := allocateUnusedLabIP(t)
 	startDummyLabHTTPContainer(t, labIP)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -907,7 +1015,7 @@ EOF
 	if err != nil {
 		t.Fatalf("query evidence OK: %v", err)
 	}
-	defer rowsOK.Close()
+	defer func() { _ = rowsOK.Close() }()
 
 	seenTypes := map[string]bool{}
 	forbiddenSecrets := []string{

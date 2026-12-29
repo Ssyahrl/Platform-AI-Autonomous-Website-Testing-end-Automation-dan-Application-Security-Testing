@@ -1,0 +1,30 @@
+id: sentriq-missing-referrer-policy
+
+info:
+  name: Missing Referrer-Policy Header
+  author: sentriq
+  severity: info
+  description: The HTTP response does not set a Referrer-Policy header, which may disclose path/query metadata on outbound navigations.
+  remediation: Set Referrer-Policy to strict-origin-when-cross-origin or no-referrer.
+  classification:
+    cwe-id: CWE-200
+  metadata:
+    sentriq_class: SAFE_PASSIVE
+    owasp: A05:2021
+  tags: sentriq,passive,headers,privacy
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: header
+        words:
+          - "referrer-policy"
+        case-insensitive: true
+        negative: true

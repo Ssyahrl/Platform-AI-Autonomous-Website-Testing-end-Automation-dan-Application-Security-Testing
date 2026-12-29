@@ -133,6 +133,12 @@ func PresetResourcePolicy(workerType string) (ResourcePolicy, error) {
 		base.MemoryMB = 1024
 		base.PidsLimit = 256
 		base.TmpfsSizeMB = 256
+	case "exploitation":
+		base.CPUCores = 1.0
+		base.MemoryMB = 512
+		base.PidsLimit = 128
+		base.TmpfsSizeMB = 64
+		base.ExecutionTimeout = 2 * time.Minute
 	default:
 		return ResourcePolicy{}, fmt.Errorf("%w: unknown worker_type %q", ErrValidation, workerType)
 	}

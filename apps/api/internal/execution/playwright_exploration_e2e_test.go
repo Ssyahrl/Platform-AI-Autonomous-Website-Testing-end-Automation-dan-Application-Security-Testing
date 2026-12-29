@@ -341,8 +341,8 @@ func main() {
 }
 
 func TestPlaywrightExplorationDummyWebAppFullE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const labIP = "172.29.0.63"
@@ -498,12 +498,26 @@ func TestPlaywrightExplorationDummyWebAppFullE2E(t *testing.T) {
 		t.Fatalf("safe exploration MUST NEVER invoke destructive routes (/logout or /__test/reset), logs:\n%s", logStr)
 	}
 
-	// Verify container, network, and temp directories are cleaned up.
-	if cList, err := rt.ListManagedContainers(ctx); err != nil || len(cList) != 0 {
-		t.Fatalf("expected 0 leftover managed containers, got %+v err=%v", cList, err)
+	// Verify container, network, and temp directories owned by THIS execution are cleaned up.
+	// Ignore unrelated pre-existing stopped containers belonging to other execution IDs.
+	if cList, err := rt.ListManagedContainers(ctx); err != nil {
+		t.Fatalf("ListManagedContainers failed: %v", err)
+	} else {
+		for _, c := range cList {
+			if c.ExecutionID == job.ID {
+				t.Fatalf("expected 0 leftover managed containers for execution %s, got %+v", job.ID, c)
+			}
+		}
 	}
-	if nList, err := rt.ListExecNetworks(ctx); err != nil || len(nList) != 0 {
-		t.Fatalf("expected 0 leftover exec networks, got %+v err=%v", nList, err)
+	if nList, err := rt.ListExecNetworks(ctx); err != nil {
+		t.Fatalf("ListExecNetworks failed: %v", err)
+	} else {
+		netNeedle := strings.ReplaceAll(job.ID, "-", "")
+		for _, n := range nList {
+			if strings.Contains(n, netNeedle) {
+				t.Fatalf("expected 0 leftover exec networks for execution %s, got %q", job.ID, n)
+			}
+		}
 	}
 	if entries, _ := os.ReadDir(secretsDir); len(entries) != 0 {
 		t.Fatalf("expected 0 leftover secret dirs, got %d", len(entries))
@@ -514,8 +528,8 @@ func TestPlaywrightExplorationDummyWebAppFullE2E(t *testing.T) {
 }
 
 func TestPlaywrightExplorationControlsIsolationPartialTimeoutAndCancelE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const targetIP = "172.29.0.64"

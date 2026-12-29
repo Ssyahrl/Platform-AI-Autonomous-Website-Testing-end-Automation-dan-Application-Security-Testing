@@ -12,7 +12,11 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/runtime"
 )
 
-const testPinnedDigest = "sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"
+const (
+	testPinnedDigest = "sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab"
+	testDBScope      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testInstanceID   = "mgr-test-1"
+)
 
 func validTestSpec(t *testing.T) runtime.ContainerSpec {
 	t.Helper()
@@ -27,6 +31,8 @@ func validTestSpec(t *testing.T) runtime.ContainerSpec {
 			WorkerID:      "pw-worker-1",
 			AttemptNumber: 1,
 			WorkerType:    "playwright",
+			DBScope:       testDBScope,
+			InstanceID:    testInstanceID,
 		},
 		Security:  runtime.DefaultSecurityConfig(runtime.DefaultWorkerInternalNetwork),
 		Resources: runtime.DefaultResourcePolicy(),
@@ -302,6 +308,8 @@ func TestWorkerLabelOwnershipAndSecretRejection(t *testing.T) {
 		WorkerID:      "pw-01",
 		AttemptNumber: 1,
 		WorkerType:    "playwright",
+		DBScope:       testDBScope,
+		InstanceID:    testInstanceID,
 		Extra:         map[string]string{"env": "test"},
 	})
 	if err != nil {
@@ -317,17 +325,21 @@ func TestWorkerLabelOwnershipAndSecretRejection(t *testing.T) {
 		WorkerID:      "pw-01",
 		AttemptNumber: 1,
 		WorkerType:    "playwright",
+		DBScope:       testDBScope,
+		InstanceID:    testInstanceID,
 		Extra:         map[string]string{"api_token": "abc"},
 	}); !errors.Is(err, runtime.ErrSecurityPolicyViolation) {
 		t.Fatalf("expected ErrSecurityPolicyViolation on secret label key, got %v", err)
 	}
 
-	// Unowned labels rejected.
+	// Unowned labels rejected (including legacy labels lacking db_scope / instance_id).
 	for _, unowned := range []map[string]string{
 		nil,
 		{"com.example.other": "1"},
-		{runtime.LabelManaged: "false", runtime.LabelComponent: "worker", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1"},
-		{runtime.LabelManaged: "true", runtime.LabelComponent: "other", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1"},
+		{runtime.LabelManaged: "false", runtime.LabelComponent: "worker", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1", runtime.LabelDBScope: testDBScope, runtime.LabelInstanceID: testInstanceID},
+		{runtime.LabelManaged: "true", runtime.LabelComponent: "other", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1", runtime.LabelDBScope: testDBScope, runtime.LabelInstanceID: testInstanceID},
+		{runtime.LabelManaged: "true", runtime.LabelComponent: "worker", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1"},
+		{runtime.LabelManaged: "true", runtime.LabelComponent: "worker", runtime.LabelExecutionID: "11111111-1111-4111-8111-111111111111", runtime.LabelWorkerID: "w1", runtime.LabelAttemptNumber: "1", runtime.LabelDBScope: "not-a-hex-scope", runtime.LabelInstanceID: testInstanceID},
 	} {
 		if err := runtime.ValidateOwnedLabels(unowned); !errors.Is(err, runtime.ErrContainerNotOwned) {
 			t.Fatalf("ValidateOwnedLabels(%v) err = %v, want ErrContainerNotOwned", unowned, err)

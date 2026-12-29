@@ -1,4 +1,4 @@
-import { Banner, Button, Card, Descriptions, Empty, Space, Steps, Table, Tag, Toast, Typography } from '@douyinfe/semi-ui';
+import { Banner, Button, Card, Descriptions, Empty, Input, Modal, Select, Space, Steps, Table, Tag, Toast, Typography } from '@douyinfe/semi-ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -45,6 +45,11 @@ export function ExecutionDetailPage() {
   const [selectedTestCaseId, setSelectedTestCaseId] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [previewEvidence, setPreviewEvidence] = useState<EvidenceItem | null>(null);
+  const [selectedTurnSeq, setSelectedTurnSeq] = useState<number | null>(null);
+  const [linkTargetEvidence, setLinkTargetEvidence] = useState<EvidenceItem | null>(null);
+  const [linkFindingType, setLinkFindingType] = useState<'defect' | 'security_finding' | 'source_audit_finding'>('security_finding');
+  const [linkFindingId, setLinkFindingId] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   const execQuery = useQuery({
     queryKey: ['execution', executionId],
@@ -62,6 +67,43 @@ export function ExecutionDetailPage() {
     queryKey: ['execution-evidence', executionId],
     queryFn: () => sentriqApiClient.listExecutionEvidence(executionId!),
     enabled: Boolean(executionId),
+  });
+
+  const turnsQuery = useQuery({
+    queryKey: ['execution-turns', executionId],
+    queryFn: () => sentriqApiClient.listExecutionTurns(executionId!, { limit: 100 }),
+    enabled: Boolean(executionId),
+    retry: false,
+  });
+
+  const turnRecoveryQuery = useQuery({
+    queryKey: ['execution-turn-recovery', executionId],
+    queryFn: () => sentriqApiClient.getExecutionTurnRecovery(executionId!),
+    enabled: Boolean(executionId),
+    retry: false,
+  });
+
+  const selectedTurnQuery = useQuery({
+    queryKey: ['execution-turn-detail', executionId, selectedTurnSeq],
+    queryFn: () => sentriqApiClient.getExecutionTurn(executionId!, selectedTurnSeq!),
+    enabled: Boolean(executionId) && selectedTurnSeq !== null,
+    retry: false,
+  });
+
+  const linkEvidenceMutation = useMutation({
+    mutationFn: () =>
+      sentriqApiClient.linkEvidenceToFinding(linkTargetEvidence!.id, {
+        related_finding_type: linkFindingType,
+        related_finding_id: linkFindingId.trim(),
+      }),
+    onSuccess: () => {
+      Toast.success({ content: 'Evidence linked to finding.' });
+      setLinkTargetEvidence(null);
+      setLinkFindingId('');
+      setLinkError(null);
+      void queryClient.invalidateQueries({ queryKey: ['execution-evidence', executionId] });
+    },
+    onError: (err) => setLinkError(err instanceof Error ? err.message : 'Failed to link evidence.'),
   });
 
   const handleTerminalReached = useCallback(() => {
@@ -142,6 +184,7 @@ export function ExecutionDetailPage() {
     <AppShell
       pageTitle={`Execution ${executionId ?? ''}`}
       pageSubtitle="Live monitoring stream, isolated browser preview, ordered verification steps, redacted logs, and evidence artifacts."
+      showDemoBanner={false}
       headerActions={
         <Space wrap>
           <Button onClick={() => navigate('/executions')}>Back</Button>
@@ -388,6 +431,9 @@ export function ExecutionDetailPage() {
                           <Button size="small" type="primary" onClick={() => setPreviewEvidence(r)}>
                             {r.evidence_type === 'playwright_trace' ? 'Inspect Trace' : 'Preview'}
                           </Button>
+                          <Button size="small" onClick={() => { setLinkTargetEvidence(r); setLinkError(null); setLinkFindingId(r.related_finding_id ?? ''); }}>
+                            Link
+                          </Button>
                           <a
                             href={sentriqApiClient.getEvidenceDownloadURL(r.id)}
                             target="_blank"
@@ -402,10 +448,138 @@ export function ExecutionDetailPage() {
                 />
               )}
             </Card>
+
+            <Card
+              title="Autonomous Execution Turns & Recovery"
+              headerExtraContent={
+                <Button
+                  size="small"
+                  onClick={() => {
+                    void turnsQuery.refetch();
+                    void turnRecoveryQuery.refetch();
+                  }}
+                >
+                  Refresh
+                </Button>
+              }
+            >
+              {turnRecoveryQuery.isLoading && (
+                <Typography.Text size="small" type="tertiary" style={{ display: 'block', marginBottom: 8 }}>
+                  Loading recovery snapshot...
+                </Typography.Text>
+              )}
+              {turnRecoveryQuery.isError && (
+                <Banner
+                  type="warning"
+                  fullMode={false}
+                  style={{ marginBottom: 8 }}
+                  description={turnRecoveryQuery.error instanceof Error ? turnRecoveryQuery.error.message : 'Unable to load turn recovery snapshot.'}
+                />
+              )}
+              {turnRecoveryQuery.data && (
+                <Typography.Text size="small" type="tertiary" style={{ display: 'block', marginBottom: 8 }}>
+                  Recovery: obs #{turnRecoveryQuery.data.last_obs_seq} · cmd #{turnRecoveryQuery.data.last_cmd_seq} ·{' '}
+                  incomplete {turnRecoveryQuery.data.incomplete_turns_found}
+                  {turnRecoveryQuery.data.divergence_detected ? ' · divergence detected' : ''}
+                  {turnRecoveryQuery.data.transitioned_failed ? ' · transitioned failed' : ''}
+                  {turnRecoveryQuery.data.termination_reason ? ` · ${turnRecoveryQuery.data.termination_reason}` : ''}
+                </Typography.Text>
+              )}
+              {turnsQuery.isLoading ? (
+                <Typography.Text type="tertiary">Loading autonomous turn trace...</Typography.Text>
+              ) : turnsQuery.isError ? (
+                <Space vertical align="start">
+                  <Banner
+                    type="warning"
+                    fullMode={false}
+                    description={turnsQuery.error instanceof Error ? turnsQuery.error.message : 'Unable to load autonomous turns.'}
+                  />
+                  <Button size="small" onClick={() => void turnsQuery.refetch()}>
+                    Retry
+                  </Button>
+                </Space>
+              ) : (turnsQuery.data?.items?.length ?? 0) === 0 ? (
+                <Empty
+                  title="No autonomous turns recorded"
+                  description="Per-turn AI planning and execution traces appear here for autonomous plan_hash 1.3 runs."
+                />
+              ) : (
+                <Table
+                  rowKey={(r) => String(r?.seq ?? '')}
+                  size="small"
+                  pagination={false}
+                  dataSource={turnsQuery.data?.items ?? []}
+                  columns={[
+                    { title: 'Seq', dataIndex: 'seq', width: 70 },
+                    { title: 'Agent', dataIndex: 'agent_name', render: (v: string) => <Tag size="small">{v}</Tag> },
+                    { title: 'State', dataIndex: 'state', render: (v: string) => <Tag size="small" color={v === 'COMPLETED' ? 'green' : 'blue'}>{v}</Tag> },
+                    { title: 'Action', dataIndex: 'cmd_action', render: (v: string | null) => v ?? '-' },
+                    { title: 'Verification', dataIndex: 'verification_status', render: (v: string | null) => v ?? '-' },
+                    {
+                      title: 'Detail',
+                      key: 'detail',
+                      render: (_: unknown, row) => (
+                        <Button
+                          size="small"
+                          onClick={() => setSelectedTurnSeq(row.seq)}
+                        >
+                          Inspect
+                        </Button>
+                      ),
+                    },
+                  ]}
+                />
+              )}
+            </Card>
           </div>
         )}
       </StateView>
       <EvidenceTraceViewerModal evidence={previewEvidence} onClose={() => setPreviewEvidence(null)} />
+      <Modal
+        title={selectedTurnSeq !== null ? `Autonomous Turn #${selectedTurnSeq}` : 'Autonomous Turn'}
+        visible={selectedTurnSeq !== null}
+        onCancel={() => setSelectedTurnSeq(null)}
+        footer={<Button onClick={() => setSelectedTurnSeq(null)}>Close</Button>}
+      >
+        {selectedTurnQuery.isLoading ? (
+          <Typography.Text type="tertiary">Loading turn detail...</Typography.Text>
+        ) : selectedTurnQuery.isError ? (
+          <Banner type="danger" fullMode={false} description={selectedTurnQuery.error instanceof Error ? selectedTurnQuery.error.message : 'Failed to load turn detail.'} />
+        ) : (
+          <pre className="sentriq-mono" style={{ maxHeight: 340, overflow: 'auto', fontSize: 12 }}>
+            {JSON.stringify(selectedTurnQuery.data ?? {}, null, 2)}
+          </pre>
+        )}
+      </Modal>
+      <Modal
+        title={linkTargetEvidence ? `Link Evidence: ${linkTargetEvidence.file_name}` : 'Link Evidence'}
+        visible={Boolean(linkTargetEvidence)}
+        okText="Link Finding"
+        confirmLoading={linkEvidenceMutation.isPending}
+        okButtonProps={{ disabled: !linkFindingId.trim() }}
+        onOk={() => linkEvidenceMutation.mutate()}
+        onCancel={() => { setLinkTargetEvidence(null); setLinkError(null); }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {linkError && <Banner type="danger" fullMode={false} description={linkError} />}
+          <Select
+            aria-label="Finding Type"
+            value={linkFindingType}
+            onChange={(v) => setLinkFindingType(v as 'defect' | 'security_finding' | 'source_audit_finding')}
+            optionList={[
+              { value: 'security_finding', label: 'Security Finding' },
+              { value: 'source_audit_finding', label: 'Source Audit Finding' },
+              { value: 'defect', label: 'QA Defect' },
+            ]}
+          />
+          <Input
+            aria-label="Finding ID"
+            placeholder="Target finding UUID"
+            value={linkFindingId}
+            onChange={setLinkFindingId}
+          />
+        </div>
+      </Modal>
     </AppShell>
   );
 }

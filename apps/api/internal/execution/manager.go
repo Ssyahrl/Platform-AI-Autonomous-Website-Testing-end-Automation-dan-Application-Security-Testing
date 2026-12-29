@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,9 +21,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sentriq/sentriq/apps/api/internal/auditlog"
 	"github.com/sentriq/sentriq/apps/api/internal/evidence"
 	"github.com/sentriq/sentriq/apps/api/internal/project"
 	"github.com/sentriq/sentriq/apps/api/internal/runtime"
+	"github.com/sentriq/sentriq/apps/api/internal/sca"
 )
 
 const (
@@ -48,6 +51,9 @@ var (
 // ManagerConfig configures the Go Execution Manager Orchestrator & Egress Wiring.
 type ManagerConfig struct {
 	ManagerID             string
+	// DBScope is an opaque 32-hex-char SHA-256 fingerprint of the database owning this manager.
+	// Orphan reaping and container cleanup strictly refuse containers/networks with missing or different DBScope.
+	DBScope               string
 	WorkDir               string
 	WorkerUser            string
 	EgressProxyImage      string
@@ -72,6 +78,26 @@ type ManagerConfig struct {
 	LogRedactor func(line string, maxBytes int) (string, error)
 	// InventoryIngestor optionally supplies a custom v1.2 inventory ingestor; when nil and DB/BlobStore are configured, NewManager builds one automatically.
 	InventoryIngestor *InventoryIngestor
+	// ImagesLockPath optionally points to deploy/images.lock to enforce immutable digest matching before launch.
+	ImagesLockPath string
+	// LockedImageDigests optionally supplies pre-loaded sha256 digests keyed by deploy/images.lock section name.
+	LockedImageDigests map[string]string
+	// GitHubAcquireConfig configures controlled host-side GitHub repository acquisition for WorkerSourceAudit.
+	GitHubAcquireConfig GitHubAcquireConfig
+	// GitHubConnectionTokenResolver resolves a short-lived read-only GitHub token strictly on the host side
+	// from Vault-backed github_connections for WorkerSourceAudit acquisition (never mounted into workers).
+	GitHubConnectionTokenResolver func(ctx context.Context, ownerUserID, connectionID string) (string, error)
+	// GitHubTargetConnectionLookup optionally overrides PostgreSQL lookup of (ownerUserID, connectionID, status)
+	// for an execution job's linked github_repo target (used by controlled unit tests).
+	GitHubTargetConnectionLookup func(ctx context.Context, execID, projectID string) (ownerUserID, connectionID, status string, err error)
+	// RepoAcquirer optionally overrides default AcquireGitHubRepository for controlled integration tests.
+	RepoAcquirer func(ctx context.Context, req GitHubAcquireRequest, scopeLimits *JobSpecRepoLimits) (GitHubAcquireResult, error)
+	// SCAVulnDBPath optionally points to the checksum-verified offline advisory JSON database.
+	SCAVulnDBPath string
+	// SCAVulnDBSHA256 optionally pins the expected SHA-256 hex digest of SCAVulnDBPath.
+	SCAVulnDBSHA256 string
+	// AutonomousCoordinator optionally enables automatic AgentCoordinator activation for eligible v1.1 autonomous Playwright jobs.
+	AutonomousCoordinator *AutonomousCoordinatorDeps
 }
 
 // Manager orchestrates PostgreSQL job claiming, heavy/light concurrency semaphores,
@@ -85,6 +111,7 @@ type Manager struct {
 	cfg               ManagerConfig
 	logger            *slog.Logger
 	inventoryIngestor *InventoryIngestor
+	lockedDigests     map[string]string
 
 	heavySem chan struct{}
 	lightSem chan struct{}
@@ -95,6 +122,8 @@ type Manager struct {
 
 	activeMu sync.Mutex
 	active   map[string]*activeExecHandle
+
+	reapMu sync.Mutex
 }
 
 type activeExecHandle struct {
@@ -104,6 +133,7 @@ type activeExecHandle struct {
 	execNetName string
 	proxyCID    string
 	workerCID   string
+	spec        *JobSpec
 	adminClient *ProxyAdminClient
 	contactSrv  *TargetContactServer
 	secretClean func() error
@@ -112,6 +142,58 @@ type activeExecHandle struct {
 
 	mu          sync.Mutex
 	cleanupOnce sync.Once
+}
+
+// ErrManagerAlreadyActive indicates another control plane process already holds the singleton
+// PostgreSQL advisory lock for this database scope.
+var ErrManagerAlreadyActive = errors.New("execution: another execution manager is already active for this database scope")
+
+func managerAdvisoryLockKey(dbScope string) (int64, error) {
+	norm, err := runtime.ValidateDBScope(dbScope)
+	if err != nil {
+		return 0, err
+	}
+	b, err := hex.DecodeString(norm[:16])
+	if err != nil || len(b) != 8 {
+		return 0, fmt.Errorf("%w: invalid db_scope hex for advisory lock", ErrValidation)
+	}
+	return int64(binary.BigEndian.Uint64(b)), nil // #nosec G115 -- deterministic PostgreSQL advisory lock key
+}
+
+// AcquireManagerSingletonLock acquires a session-level PostgreSQL advisory lock bound to dbScope
+// on a dedicated connection so two sentriq-server processes cannot double-dispatch workers on the
+// same database. Callers MUST invoke release after execMgr.Wait() finishes.
+func AcquireManagerSingletonLock(ctx context.Context, db *sql.DB, dbScope string) (func(), error) {
+	if db == nil {
+		return nil, ErrNilDB
+	}
+	key, err := managerAdvisoryLockKey(dbScope)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire singleton lock conn: %w", err)
+	}
+	var locked bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, key).Scan(&locked); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("pg_try_advisory_lock: %w", err)
+	}
+	if !locked {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w (db_scope=%s)", ErrManagerAlreadyActive, dbScope)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			uCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, _ = conn.ExecContext(uCtx, `SELECT pg_advisory_unlock($1)`, key)
+			_ = conn.Close()
+		})
+	}
+	return release, nil
 }
 
 // NewManager builds a validated Manager wiring DispatchOrchestrator,
@@ -140,8 +222,69 @@ func NewManager(
 		logger = slog.Default()
 	}
 
+	rtOwnerInstance := ""
+	if scoped, ok := rt.(interface{ OwnerInstanceID() string }); ok {
+		rtOwnerInstance = strings.TrimSpace(scoped.OwnerInstanceID())
+	}
 	if strings.TrimSpace(cfg.ManagerID) == "" {
-		cfg.ManagerID = fmt.Sprintf("mgr-%d", os.Getpid())
+		if rtOwnerInstance != "" {
+			normMgrID, vErr := runtime.ValidateInstanceID(rtOwnerInstance)
+			if vErr != nil {
+				return nil, fmt.Errorf("invalid runtime OwnerInstanceID: %w", vErr)
+			}
+			cfg.ManagerID = normMgrID
+		} else {
+			genID, gErr := runtime.GenerateInstanceID("mgr")
+			if gErr != nil {
+				return nil, fmt.Errorf("generate manager instance id: %w", gErr)
+			}
+			cfg.ManagerID = genID
+		}
+	} else {
+		normMgrID, vErr := runtime.ValidateInstanceID(cfg.ManagerID)
+		if vErr != nil {
+			return nil, fmt.Errorf("invalid ManagerID: %w", vErr)
+		}
+		if rtOwnerInstance != "" && normMgrID != rtOwnerInstance {
+			return nil, fmt.Errorf("%w: manager instance_id does not match runtime owner instance_id", ErrValidation)
+		}
+		cfg.ManagerID = normMgrID
+	}
+
+	rtOwnerScope := ""
+	if scoped, ok := rt.(interface{ OwnerDBScope() string }); ok {
+		rtOwnerScope = strings.TrimSpace(scoped.OwnerDBScope())
+	}
+	if strings.TrimSpace(cfg.DBScope) != "" {
+		normScope, sErr := runtime.ValidateDBScope(cfg.DBScope)
+		if sErr != nil {
+			return nil, fmt.Errorf("invalid ManagerConfig.DBScope: %w", sErr)
+		}
+		cfg.DBScope = normScope
+	} else if svc.db != nil {
+		resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		resolved, rErr := runtime.ResolveDBScopeFromSQL(resolveCtx, svc.db, "")
+		resolveCancel()
+		if rErr != nil {
+			return nil, fmt.Errorf("resolve manager database ownership scope: %w", rErr)
+		}
+		cfg.DBScope = resolved
+	} else if rtOwnerScope != "" {
+		normScope, sErr := runtime.ValidateDBScope(rtOwnerScope)
+		if sErr != nil {
+			return nil, fmt.Errorf("invalid runtime owner db_scope: %w", sErr)
+		}
+		cfg.DBScope = normScope
+	}
+	if rtOwnerScope != "" {
+		normRTScope, sErr := runtime.ValidateDBScope(rtOwnerScope)
+		if sErr != nil {
+			return nil, fmt.Errorf("invalid runtime owner db_scope: %w", sErr)
+		}
+		if cfg.DBScope != "" && normRTScope != cfg.DBScope {
+			return nil, fmt.Errorf("%w: manager db_scope does not match runtime owner db_scope", ErrValidation)
+		}
+		cfg.DBScope = normRTScope
 	}
 	if strings.TrimSpace(cfg.WorkDir) == "" {
 		cfg.WorkDir = filepath.Join(os.TempDir(), "sentriq-exec-work")
@@ -226,6 +369,22 @@ func NewManager(
 		}
 	}
 
+	lockedDigests := make(map[string]string, len(cfg.LockedImageDigests))
+	for k, v := range cfg.LockedImageDigests {
+		if strings.TrimSpace(v) != "" {
+			lockedDigests[k] = strings.TrimSpace(v)
+		}
+	}
+	if strings.TrimSpace(cfg.ImagesLockPath) != "" {
+		loaded, lErr := LoadLockedImageDigests(strings.TrimSpace(cfg.ImagesLockPath))
+		if lErr != nil {
+			return nil, fmt.Errorf("load images.lock: %w", lErr)
+		}
+		for k, v := range loaded {
+			lockedDigests[k] = v
+		}
+	}
+
 	m := &Manager{
 		svc:               svc,
 		repo:              repo,
@@ -234,6 +393,7 @@ func NewManager(
 		cfg:               cfg,
 		logger:            logger,
 		inventoryIngestor: invIngestor,
+		lockedDigests:     lockedDigests,
 		heavySem:          make(chan struct{}, cfg.HeavyConcurrency),
 		lightSem:          make(chan struct{}, cfg.LightConcurrency),
 		active:            make(map[string]*activeExecHandle),
@@ -256,6 +416,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		defer m.wg.Done()
 		m.logger.Info("execution_manager_started",
 			slog.String("manager_id", m.cfg.ManagerID),
+			slog.String("db_scope", m.cfg.DBScope),
 			slog.Int("heavy_slots", m.cfg.HeavyConcurrency),
 			slog.Int("light_slots", m.cfg.LightConcurrency),
 		)
@@ -381,6 +542,13 @@ func (m *Manager) TerminateExecution(ctx context.Context, executionID string) (b
 	if err == nil {
 		for _, c := range containers {
 			if c.ExecutionID == normID {
+				if !m.isContainerOwnedByManager(c) {
+					m.logger.Warn("skipping_foreign_container_on_terminate",
+						slog.String("execution_id", normID),
+						slog.String("container_id", c.ID),
+					)
+					continue
+				}
 				m.harvestAndRemoveContainer(ctx, c, "terminate_fallback_recovery")
 				terminated = true
 			}
@@ -545,6 +713,33 @@ func (m *Manager) runExecution(parentCtx context.Context, claimed Job) {
 		}()
 	}
 
+	coordCtx, cancelCoord := context.WithCancel(runCtx)
+	var coordWG sync.WaitGroup
+	h.mu.Lock()
+	var dispatchedSpec *JobSpec
+	if h.spec != nil {
+		cp := *h.spec
+		dispatchedSpec = &cp
+	}
+	h.mu.Unlock()
+	if runningJob.WorkerType == WorkerPlaywright &&
+		dispatchedSpec != nil &&
+		dispatchedSpec.SchemaVersion == JobSpecSchemaVersionV1_1 &&
+		dispatchedSpec.AutonomousEnvelope != nil &&
+		dispatchedSpec.Runtime != nil &&
+		dispatchedSpec.Runtime.ControlDir == WorkerControlDir &&
+		m.cfg.AutonomousCoordinator != nil {
+		coordTimeout := time.Duration(runningJob.TimeoutSeconds) * time.Second
+		if coordTimeout <= 0 {
+			coordTimeout = time.Duration(DefaultTimeoutSeconds) * time.Second
+		}
+		coordWG.Add(1)
+		go func() {
+			defer coordWG.Done()
+			m.runAutonomousCoordinator(coordCtx, runningJob, *dispatchedSpec, workDir, outDir, coordTimeout, cancelRun)
+		}()
+	}
+
 	execTimeout := time.Duration(runningJob.TimeoutSeconds) * time.Second
 	if execTimeout <= 0 {
 		execTimeout = time.Duration(DefaultTimeoutSeconds) * time.Second
@@ -552,6 +747,9 @@ func (m *Manager) runExecution(parentCtx context.Context, claimed Job) {
 	waitCtx, cancelWait := context.WithTimeout(runCtx, execTimeout)
 	waitRes, waitErr := m.rt.WaitContainer(waitCtx, dispRes.ContainerID)
 	cancelWait()
+
+	cancelCoord()
+	coordWG.Wait()
 
 	cancelHB()
 	hbWG.Wait()
@@ -1265,6 +1463,43 @@ func (m *Manager) ingestCompletedWorkspace(job Job, workerID, outDir string, log
 	}
 
 	resultBody := rawResult
+	var hostSCARes *sca.ScanResult
+	var hostASTRecords []astFindingContextRecord
+	if job.WorkerType == WorkerSourceAudit && job.Module == ModuleSourceAudit {
+		execWorkDir := filepath.Dir(outDir)
+		repoDir := filepath.Join(execWorkDir, "repo")
+		var scaRaw []byte
+		hostSCARes, scaRaw = loadOrRunHostSCAReport(m, execWorkDir, repoDir)
+		if len(scaRaw) > 0 && stagedCount < m.cfg.MaxArtifacts {
+			if _, stErr := m.svc.StageWorkerEvidence(ingestCtx, claims, hostSCAReportRelPath, evidence.TypeStaticScanJSON, "application/json", "", bytes.NewReader(scaRaw)); stErr == nil {
+				payload.Artifacts = append(payload.Artifacts, WorkerArtifactSpec{
+					EvidenceType: evidence.TypeStaticScanJSON,
+					RelativePath: hostSCAReportRelPath,
+					MimeType:     "application/json",
+				})
+				stagedCount++
+				if patched, mErr := json.Marshal(payload); mErr == nil {
+					resultBody = patched
+				}
+			}
+		}
+		var astRaw []byte
+		astRaw, hostASTRecords = buildHostASTContextArtifact(repoDir, payload.Items)
+		if len(astRaw) > 0 && stagedCount < m.cfg.MaxArtifacts {
+			if _, stErr := m.svc.StageWorkerEvidence(ingestCtx, claims, hostASTContextRelPath, evidence.TypeStaticScanJSON, "application/json", "", bytes.NewReader(astRaw)); stErr == nil {
+				payload.Artifacts = append(payload.Artifacts, WorkerArtifactSpec{
+					EvidenceType: evidence.TypeStaticScanJSON,
+					RelativePath: hostASTContextRelPath,
+					MimeType:     "application/json",
+				})
+				stagedCount++
+				if patched, mErr := json.Marshal(payload); mErr == nil {
+					resultBody = patched
+				}
+			}
+		}
+	}
+
 	containerLogs := logSnap.Data
 	if len(containerLogs) > 0 && stagedCount < m.cfg.MaxArtifacts {
 		boundedLog := trimContainerLogForQuota(containerLogs, m.cfg.MaxArtifactBytes, m.cfg.MaxExecutionBytes-totalStagedBytes)
@@ -1282,14 +1517,29 @@ func (m *Manager) ingestCompletedWorkspace(job Job, workerID, outDir string, log
 		}
 	}
 
-	if _, ingestErr := m.svc.IngestWorkerResult(ingestCtx, claims, bytes.NewReader(resultBody)); ingestErr != nil {
+	if ingestOut, ingestErr := m.svc.IngestWorkerResult(ingestCtx, claims, bytes.NewReader(resultBody)); ingestErr != nil {
 		if m.svc.blobStore != nil {
 			_ = m.svc.blobStore.DeleteStagedExecution(context.Background(), job.ProjectID, job.ID)
 		}
-		if !errors.Is(ingestErr, ErrScopeViolation) {
+		if errors.Is(ingestErr, ErrFindingsPersistenceFailed) {
+			failWithCrashEvidence(FailureWorkerCrash, "findings persistence failed; execution not marked completed", "findings_persistence_failed")
+		} else if !errors.Is(ingestErr, ErrScopeViolation) {
 			failWithCrashEvidence(FailureWorkerCrash, "worker result ingestion failed", "result_ingest_failed")
 		} else if curAfter, gErr := m.svc.GetByID(context.Background(), job.ID); gErr == nil && curAfter.Status != StatusCompleted {
 			_, _ = m.attachHostCrashEvidence(ingestCtx, curAfter, runtime.WaitResult{ExitCode: 0}, logSnap, outDir, FailureScopeViolation, "scope violation during result ingestion", "result_ingest_scope_violation")
+		}
+	} else {
+		// ZAP, Nuclei, and Source Audit findings are now persisted atomically inside
+		// IngestWorkerResult's PostgreSQL transaction so persistence failure rolls back
+		// Completed status instead of emitting a warning-only success.
+		m.logger.Info("worker_result_ingested_atomically",
+			slog.String("execution_id", job.ID),
+			slog.String("worker_type", job.WorkerType),
+			slog.String("result_id", ingestOut.Result.ID),
+			slog.Int("evidence_count", ingestOut.EvidenceCount),
+		)
+		if job.WorkerType == WorkerSourceAudit && job.Module == ModuleSourceAudit {
+			persistHostSideSCAAndAST(ingestCtx, m, job, ingestOut.Result.ID, hostSCARes, hostASTRecords)
 		}
 	}
 }
@@ -1389,10 +1639,12 @@ func (m *Manager) ingestCompletedInventoryWorkspace(
 	defer func() { _ = rc.Close() }()
 
 	// Map contract 1.2 outcome to execution_results.outcome CHECK ('Passed','Failed','Skipped','Error') — never insert 'Blocked'.
-	dbOutcome := parsed.Outcome
-	expStatus := "COMPLETED"
-	finalJobStatus := StatusCompleted
-	var blockedReason *string
+	var (
+		dbOutcome      string
+		expStatus      string
+		finalJobStatus = StatusCompleted
+		blockedReason  *string
+	)
 	switch parsed.Outcome {
 	case "Blocked":
 		dbOutcome = "Failed"
@@ -2152,7 +2404,31 @@ func (m *Manager) finalizeTerminalTransition(jobID, status, failClass, msg, reas
 	}
 }
 
+func (m *Manager) isContainerOwnedByManager(c runtime.ManagedContainerInfo) bool {
+	if m.cfg.DBScope == "" {
+		return true
+	}
+	if c.DBScope != m.cfg.DBScope {
+		return false
+	}
+	return runtime.ValidateOwnedLabelsForScope(c.Labels, m.cfg.DBScope) == nil
+}
+
 func (m *Manager) harvestAndRemoveContainer(ctx context.Context, c runtime.ManagedContainerInfo, recoverySource string) {
+	// Defense-in-depth: verify ownership scope before any inspect, stop, log stream, or removal.
+	if !m.isContainerOwnedByManager(c) {
+		m.logger.Warn("refusing_to_reap_foreign_container",
+			slog.String("execution_id", c.ExecutionID),
+			slog.String("container_id", c.ID),
+			slog.String("component", c.Component),
+			slog.String("source", recoverySource),
+		)
+		return
+	}
+	// Re-check in-memory ownership immediately before destructive actions during orphan reaping.
+	if recoverySource == "orphan_container_recovery" && m.isActiveInMemory(c.ExecutionID) {
+		return
+	}
 	if c.Component != "egress-proxy" && c.ExecutionID != "" && m.svc != nil {
 		if job, gErr := m.svc.GetByID(ctx, c.ExecutionID); gErr == nil && job.Status != StatusCompleted {
 			var waitRes runtime.WaitResult
@@ -2214,29 +2490,68 @@ func (m *Manager) harvestAndRemoveContainer(ctx context.Context, c runtime.Manag
 	if remErr := m.rt.RemoveContainer(ctx, c.ID, runtime.RemoveOptions{
 		ForceAfterStopTimeout: true,
 		GracefulTimeout:       m.cfg.StopTimeout,
-	}); remErr == nil {
+	}); remErr == nil || errors.Is(remErr, runtime.ErrContainerNotFound) {
 		m.logger.Info("reaped_orphan_managed_container",
 			slog.String("execution_id", c.ExecutionID),
 			slog.String("container_id", c.ID),
 			slog.String("component", c.Component),
 		)
+	} else if errors.Is(remErr, runtime.ErrContainerNotOwned) {
+		m.logger.Warn("refusing_to_reap_foreign_container",
+			slog.String("execution_id", c.ExecutionID),
+			slog.String("container_id", c.ID),
+			slog.String("component", c.Component),
+			slog.String("source", recoverySource),
+		)
+	} else if errors.Is(remErr, runtime.ErrContainerRemoveInProgress) {
+		m.logger.Info("orphan_container_removal_in_progress",
+			slog.String("execution_id", c.ExecutionID),
+			slog.String("container_id", c.ID),
+			slog.String("component", c.Component),
+		)
+	} else {
+		m.logger.Warn("orphan_container_remove_failed",
+			slog.String("execution_id", c.ExecutionID),
+			slog.String("container_id", c.ID),
+			slog.String("component", c.Component),
+			slog.String("error", remErr.Error()),
+		)
 	}
 }
 
 func (m *Manager) reapOrphansSafe(ctx context.Context) {
+	m.reapMu.Lock()
+	defer m.reapMu.Unlock()
+
 	reapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	containers, err := m.rt.ListManagedContainers(reapCtx)
 	if err == nil {
 		for _, c := range containers {
+			if !m.isContainerOwnedByManager(c) {
+				m.logger.Warn("skipping_foreign_managed_container",
+					slog.String("execution_id", c.ExecutionID),
+					slog.String("container_id", c.ID),
+				)
+				continue
+			}
 			if m.isActiveInMemory(c.ExecutionID) {
 				continue
 			}
 			active, dbErr := m.repo.IsJobActive(reapCtx, c.ExecutionID)
-			if dbErr == nil && !active {
-				m.harvestAndRemoveContainer(reapCtx, c, "orphan_container_recovery")
+			if dbErr != nil || active {
+				continue
 			}
+			// Double-check in-memory and DB state immediately before reaping to close create/reap races.
+			if m.isActiveInMemory(c.ExecutionID) {
+				continue
+			}
+			active2, dbErr2 := m.repo.IsJobActive(reapCtx, c.ExecutionID)
+			if dbErr2 != nil || active2 {
+				continue
+			}
+			m.harvestAndRemoveContainer(reapCtx, c, "orphan_container_recovery")
 		}
 	}
 
@@ -2250,6 +2565,9 @@ func (m *Manager) reapOrphansSafe(ctx context.Context) {
 			if execID != "" {
 				active, dbErr := m.repo.IsJobActive(reapCtx, execID)
 				if dbErr != nil || active {
+					continue
+				}
+				if m.isActiveInMemory(execID) {
 					continue
 				}
 			}
@@ -2338,7 +2656,7 @@ func (h *activeExecHandle) cleanupRuntime(ctx context.Context, rt runtime.ExecIs
 			if err := rt.RemoveContainer(ctx, workerCID, runtime.RemoveOptions{
 				ForceAfterStopTimeout: true,
 				GracefulTimeout:       stopTimeout,
-			}); err != nil && logger != nil {
+			}); err != nil && !errors.Is(err, runtime.ErrContainerNotFound) && logger != nil {
 				logger.Warn("worker_container_cleanup_failed", slog.String("execution_id", execID), slog.String("error", err.Error()))
 			}
 		}
@@ -2349,7 +2667,7 @@ func (h *activeExecHandle) cleanupRuntime(ctx context.Context, rt runtime.ExecIs
 			if err := rt.RemoveContainer(ctx, proxyCID, runtime.RemoveOptions{
 				ForceAfterStopTimeout: true,
 				GracefulTimeout:       3 * time.Second,
-			}); err != nil && logger != nil {
+			}); err != nil && !errors.Is(err, runtime.ErrContainerNotFound) && logger != nil {
 				logger.Warn("proxy_container_cleanup_failed", slog.String("execution_id", execID), slog.String("error", err.Error()))
 			}
 		}
@@ -2369,12 +2687,218 @@ func (h *activeExecHandle) cleanupRuntime(ctx context.Context, rt runtime.ExecIs
 }
 
 func removeExecutionWorkDir(workDir string) error {
-	// Unseal read-only 0555 control directory before host cleanup so cmd_<seq>.json unlinks cleanly.
+	// Unseal read-only 0555 control directory and read-only source_audit repo directory before host cleanup.
 	ctrlPath := filepath.Join(workDir, ipcControlSubdir)
 	if _, err := os.Lstat(ctrlPath); err == nil {
 		_ = os.Chmod(ctrlPath, 0o755) // #nosec G302 -- transient host cleanup permission immediately followed by os.RemoveAll
 	}
+	repoPath := filepath.Join(workDir, "repo")
+	if _, err := os.Lstat(repoPath); err == nil {
+		_ = unsealDirForRemoval(repoPath)
+	}
 	return os.RemoveAll(workDir)
+}
+
+func (m *Manager) extractHostGitHubToken(mat *MaterializedSecrets) string {
+	if mat == nil || mat.Mount.HostDir == "" || mat.AuthSecretFile == nil {
+		return ""
+	}
+	authPath := filepath.Join(mat.Mount.HostDir, DefaultAuthSecretFileName)
+	raw, err := os.ReadFile(authPath) // #nosec G304 -- path derived strictly from server-owned MaterializedSecrets.Mount.HostDir + constant DefaultAuthSecretFileName
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	defer func() {
+		for i := range raw {
+			raw[i] = 0
+		}
+	}()
+	var bundle struct {
+		TargetAuth map[string]any `json:"target_auth"`
+	}
+	if err := json.Unmarshal(raw, &bundle); err != nil || bundle.TargetAuth == nil {
+		return ""
+	}
+	for _, key := range []string{"token", "github_token", "access_token", "pat", "bearer_token"} {
+		if v, ok := bundle.TargetAuth[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func zeroTokenBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+func (m *Manager) lookupTargetGitHubConnection(ctx context.Context, execID, projectID string) (ownerUserID, connID, status string, err error) {
+	if m.cfg.GitHubTargetConnectionLookup != nil {
+		return m.cfg.GitHubTargetConnectionLookup(ctx, execID, projectID)
+	}
+	if m.svc == nil || m.svc.db == nil {
+		return "", "", "", nil
+	}
+	var rawConn sql.NullString
+	var rawStatus sql.NullString
+	qErr := m.svc.db.QueryRowContext(ctx, `
+		SELECT p.created_by::text,
+		       pt.github_connection_id::text,
+		       CASE
+		           WHEN pt.github_connection_id IS NULL THEN NULL
+		           WHEN gc.id IS NULL THEN 'missing'
+		           WHEN gc.user_id <> p.created_by THEN 'cross_owner'
+		           ELSE gc.status
+		       END
+		  FROM execution_jobs ej
+		  JOIN test_plans tp ON tp.id = ej.test_plan_id AND tp.project_id = ej.project_id
+		  JOIN project_targets pt ON pt.id = tp.target_id AND pt.project_id = ej.project_id
+		  JOIN projects p ON p.id = ej.project_id
+		  LEFT JOIN github_connections gc ON gc.id = pt.github_connection_id
+		 WHERE ej.id = $1::uuid AND ej.project_id = $2::uuid`, execID, projectID).
+		Scan(&ownerUserID, &rawConn, &rawStatus)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return "", "", "", nil
+	}
+	if qErr != nil {
+		return "", "", "", qErr
+	}
+	if rawConn.Valid {
+		connID = strings.TrimSpace(rawConn.String)
+	}
+	if rawStatus.Valid {
+		status = strings.TrimSpace(rawStatus.String)
+	}
+	return ownerUserID, connID, status, nil
+}
+
+// resolveHostGitHubAuth resolves the host-side read-only token strictly for acquisition.
+// If the target is linked to a github_connection_id, resolution MUST succeed via
+// GitHubConnectionTokenResolver and NEVER falls back to legacy auth.json or unauthenticated fetch.
+func (m *Manager) resolveHostGitHubAuth(ctx context.Context, in DispatchInput) (tokBuf []byte, connID string, authSource string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", "", err
+	}
+	ownerID, linkedConnID, connStatus, lookupErr := m.lookupTargetGitHubConnection(ctx, in.Job.ID, in.Job.ProjectID)
+	if lookupErr != nil {
+		return nil, "", "", fmt.Errorf("%w: lookup github connection binding: %v", ErrGitHubAcquisitionDenied, lookupErr)
+	}
+	if linkedConnID != "" {
+		if connStatus != "active" {
+			return nil, linkedConnID, "github_connection", fmt.Errorf("%w: linked github connection is %s", ErrGitHubAcquisitionDenied, connStatus)
+		}
+		if m.cfg.GitHubConnectionTokenResolver == nil {
+			return nil, linkedConnID, "github_connection", fmt.Errorf("%w: github connection token resolver not configured", ErrGitHubAcquisitionDenied)
+		}
+		resolveCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			resolveCtx, cancel = context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+		}
+		resolved, rErr := m.cfg.GitHubConnectionTokenResolver(resolveCtx, ownerID, linkedConnID)
+		if rErr != nil {
+			return nil, linkedConnID, "github_connection", fmt.Errorf("%w: resolve github connection token: %v", ErrGitHubAcquisitionDenied, RedactExecutionError(rErr))
+		}
+		if strings.TrimSpace(resolved) == "" {
+			return nil, linkedConnID, "github_connection", fmt.Errorf("%w: resolved github connection token is empty", ErrGitHubAcquisitionDenied)
+		}
+		return []byte(strings.TrimSpace(resolved)), linkedConnID, "github_connection", nil
+	}
+
+	legacy := m.extractHostGitHubToken(in.MaterializedSecrets)
+	if legacy != "" {
+		return []byte(legacy), "", "legacy_target_auth", nil
+	}
+	return nil, "", "unauthenticated", nil
+}
+
+// RedactExecutionError sanitizes error text before surfacing or logging (never exposes tokens).
+func RedactExecutionError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return evidence.RedactText(err.Error())
+}
+
+func (m *Manager) acquireSourceAuditRepo(ctx context.Context, in DispatchInput, repoDir string) (GitHubAcquireResult, string, string, error) {
+	tokBuf, connID, authSource, authErr := m.resolveHostGitHubAuth(ctx, in)
+	if authErr != nil {
+		return GitHubAcquireResult{}, connID, authSource, authErr
+	}
+	defer zeroTokenBytes(tokBuf)
+
+	if err := ctx.Err(); err != nil {
+		return GitHubAcquireResult{}, connID, authSource, err
+	}
+
+	req := GitHubAcquireRequest{
+		RepoURL:   in.Spec.Target.URL,
+		CommitSHA: in.Spec.Target.CommitSHA,
+		AuthToken: string(tokBuf),
+		DestDir:   repoDir,
+	}
+	defer func() {
+		req.AuthToken = ""
+	}()
+
+	if m.cfg.RepoAcquirer != nil {
+		res, err := m.cfg.RepoAcquirer(ctx, req, in.Spec.Scope.RepoLimits)
+		if err != nil {
+			return GitHubAcquireResult{}, connID, authSource, err
+		}
+		if err := lockDirReadOnly(repoDir, m.cfg.GitHubAcquireConfig.chmodFn); err != nil {
+			return GitHubAcquireResult{}, connID, authSource, fmt.Errorf("%w: failed to lock acquired repository read-only: %v", ErrGitHubArchiveUnsafe, err)
+		}
+		return res, connID, authSource, nil
+	}
+
+	acqCfg := m.cfg.GitHubAcquireConfig
+	if lim := in.Spec.Scope.RepoLimits; lim != nil {
+		if lim.MaxArchiveMB > 0 {
+			acqCfg.MaxArchiveBytes = int64(lim.MaxArchiveMB) * 1024 * 1024
+		}
+		if lim.MaxExtractedMB > 0 {
+			acqCfg.MaxExtracted = int64(lim.MaxExtractedMB) * 1024 * 1024
+		}
+		if lim.MaxFileCount > 0 {
+			acqCfg.MaxFiles = lim.MaxFileCount
+		}
+		if lim.MaxSingleFileKB > 0 {
+			acqCfg.MaxSingleFile = int64(lim.MaxSingleFileKB) * 1024
+		}
+	}
+	res, err := AcquireGitHubRepository(ctx, acqCfg, req)
+	return res, connID, authSource, err
+}
+
+func (m *Manager) recordAuditBestEffort(ctx context.Context, projectID, eventType, entityID string, meta map[string]any) error {
+	if m.svc == nil || m.svc.db == nil || m.svc.audit == nil {
+		return nil
+	}
+	txCtx, cancel := context.WithTimeout(ctx, DefaultTxTimeout)
+	defer cancel()
+	tx, err := m.svc.db.BeginTx(txCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var projPtr *string
+	if strings.TrimSpace(projectID) != "" {
+		p := projectID
+		projPtr = &p
+	}
+	if _, err := m.svc.audit.RecordTx(txCtx, tx, auditlog.EntryInput{
+		EventType:  eventType,
+		EntityType: "execution_jobs",
+		EntityID:   entityID,
+		ProjectID:  projPtr,
+		Metadata:   meta,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type dockerRuntimeDispatcher struct {
@@ -2388,9 +2912,15 @@ type dockerRuntimeDispatcher struct {
 
 func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput) (DispatchResult, error) {
 	cfg := d.mgr.cfg
-	imageRef := strings.TrimSpace(cfg.WorkerImages[in.Job.WorkerType])
+	imageKey := ResolveWorkerImageKey(in.Spec)
+	imageRef := strings.TrimSpace(cfg.WorkerImages[imageKey])
 	if imageRef == "" {
-		return DispatchResult{}, fmt.Errorf("%w: no pinned worker image configured for worker_type %q", ErrDispatchBeforeLaunch, in.Job.WorkerType)
+		return DispatchResult{}, fmt.Errorf("%w: no pinned worker image configured for worker image key %q (worker_type=%q)", ErrDispatchBeforeLaunch, imageKey, in.Job.WorkerType)
+	}
+	if len(d.mgr.lockedDigests) > 0 {
+		if err := VerifyImageMatchesLock(imageKey, imageRef, d.mgr.lockedDigests); err != nil {
+			return DispatchResult{}, fmt.Errorf("%w: %w", ErrDispatchBeforeLaunch, err)
+		}
 	}
 
 	if err := WriteSpecFileReadOnly(d.specPath, in.Spec); err != nil {
@@ -2398,11 +2928,12 @@ func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput
 	}
 
 	var (
-		netName  = runtime.NetworkNone
-		proxyURL string
-		proxyIP  string
+		netName         = runtime.NetworkNone
+		proxyURL        string
+		proxyIP         string
+		repoDirHostPath string
 	)
-	if in.Job.WorkerType != "pdf_renderer" {
+	if !isOfflineWorkerType(in.Job.WorkerType) {
 		if in.MaterializedSecrets == nil || strings.TrimSpace(in.MaterializedSecrets.ProxyTokenValue) == "" {
 			return DispatchResult{}, fmt.Errorf("%w: missing materialized proxy.token for networked worker", ErrDispatchBeforeLaunch)
 		}
@@ -2435,6 +2966,8 @@ func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput
 		proxyHandle, err := d.mgr.rt.LaunchExecProxyContainer(ctx, runtime.ProxyContainerSpec{
 			ExecutionID:        in.Job.ID,
 			AttemptNumber:      in.Job.AttemptNumber,
+			DBScope:            d.mgr.cfg.DBScope,
+			InstanceID:         d.mgr.cfg.ManagerID,
 			Image:              cfg.EgressProxyImage,
 			User:               cfg.WorkerUser,
 			ExecNetwork:        execNet,
@@ -2488,6 +3021,9 @@ func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput
 	if len(cmd) == 0 {
 		return DispatchResult{}, fmt.Errorf("%w: fail-closed command builder rejected worker_type=%q module=%q", ErrDispatchBeforeLaunch, in.Job.WorkerType, in.Job.Module)
 	}
+	if err := VerifyCommandImageCompatibility(imageKey, cmd); err != nil {
+		return DispatchResult{}, fmt.Errorf("%w: %w", ErrDispatchBeforeLaunch, err)
+	}
 	controlDirHostPath := ""
 	if in.Spec.SchemaVersion == JobSpecSchemaVersionV1_1 && in.Spec.Runtime != nil && in.Spec.Runtime.ControlDir == WorkerControlDir {
 		workDir := filepath.Dir(d.outDir)
@@ -2501,14 +3037,62 @@ func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput
 		_ = os.Chmod(controlDirHostPath, IPCControlDirMode)
 	}
 
+	if in.Job.WorkerType == WorkerSourceAudit {
+		repoDirHostPath = filepath.Join(d.workDir, "repo")
+		acqRes, connID, authSource, acqErr := d.mgr.acquireSourceAuditRepo(ctx, in, repoDirHostPath)
+		if acqErr != nil {
+			_ = unsealDirForRemoval(repoDirHostPath)
+			_ = os.RemoveAll(repoDirHostPath)
+			return DispatchResult{}, fmt.Errorf("%w: source_audit repo acquisition failed: %v", ErrDispatchBeforeLaunch, acqErr)
+		}
+		if d.mgr.svc != nil && d.mgr.svc.audit != nil && d.mgr.svc.db != nil {
+			projID := in.Job.ProjectID
+			auditMeta := map[string]any{
+				"owner":           acqRes.Owner,
+				"repo":            acqRes.Repo,
+				"commit_or_ref":   acqRes.CommitOrRef,
+				"archive_sha256":  acqRes.ArchiveSHA256,
+				"archive_bytes":   acqRes.ArchiveBytes,
+				"extracted_files": acqRes.ExtractedFiles,
+				"extracted_bytes": acqRes.ExtractedBytes,
+				"auth_source":     authSource,
+			}
+			if connID != "" {
+				auditMeta["github_connection_id"] = connID
+			}
+			_ = d.mgr.recordAuditBestEffort(ctx, projID, "source_audit.repo_acquired", in.Job.ID, auditMeta)
+		}
+		if scaRes, _, scaErr := runHostSideSCAScan(d.workDir, repoDirHostPath, d.mgr.cfg.SCAVulnDBPath, d.mgr.cfg.SCAVulnDBSHA256); scaErr != nil {
+			d.mgr.logger.Warn("source_audit_host_sca_failed",
+				slog.String("execution_id", in.Job.ID),
+				slog.String("error", scaErr.Error()),
+			)
+		} else if d.mgr.svc != nil && d.mgr.svc.audit != nil && d.mgr.svc.db != nil {
+			projID := in.Job.ProjectID
+			_ = d.mgr.recordAuditBestEffort(ctx, projID, "source_audit.sca_scanned", in.Job.ID, map[string]any{
+				"offline_only":   scaRes.OfflineOnly,
+				"read_only":      scaRes.ReadOnly,
+				"scan_status":    scaRes.Status,
+				"db_status":      scaRes.DBMetadata.Status,
+				"db_version":     scaRes.DBMetadata.DBVersion,
+				"finding_count":  len(scaRes.Findings),
+				"result_sha256":  scaRes.ResultSHA256,
+				"limitations":    scaRes.Limitations,
+			})
+		}
+	}
+
 	cSpec, err := BuildRuntimeContainerSpec(in, RuntimeSpecOptions{
 		ImageRef:               imageRef,
 		AllowedInternalNetwork: netName,
 		ProxyURL:               proxyURL,
 		ProxyIP:                proxyIP,
 		WorkerUser:             cfg.WorkerUser,
+		DBScope:                d.mgr.cfg.DBScope,
+		InstanceID:             d.mgr.cfg.ManagerID,
 		SpecFilePath:           d.specPath,
 		ControlDirHostPath:     controlDirHostPath,
+		RepoDirHostPath:        repoDirHostPath,
 		OutputDirHostPath:      d.outDir,
 		Command:                cmd,
 	})
@@ -2521,6 +3105,8 @@ func (d *dockerRuntimeDispatcher) Dispatch(ctx context.Context, in DispatchInput
 		return DispatchResult{}, fmt.Errorf("%w: %v", ErrDispatchBeforeLaunch, err)
 	}
 	d.handle.mu.Lock()
+	specCopy := in.Spec
+	d.handle.spec = &specCopy
 	d.handle.workerCID = workerHandle.ID
 	d.handle.mu.Unlock()
 
@@ -2550,17 +3136,18 @@ func buildProxyLeaseFromSpec(job Job, spec JobSpec, proxyToken string) ProxyLeas
 		ttl = 60
 	}
 	return ProxyLeaseRegisterRequest{
-		ExecutionID:         job.ID,
-		Token:               proxyToken,
-		IsPrivateLab:        spec.Target.IsPrivateLab,
-		PrivateLabEndpoints: endpoints,
-		AllowedHosts:        append([]string(nil), spec.Scope.AllowedHosts...),
-		IncludePaths:        append([]string(nil), spec.Scope.IncludePaths...),
-		ExcludePaths:        append([]string(nil), spec.Scope.ExcludePaths...),
-		AllowedMethods:      append([]string(nil), spec.Scope.AllowedMethods...),
-		AllowActiveScan:     spec.Scope.AllowActiveScan,
-		MaxRequestsPerSec:   spec.Scope.MaxRequestsPerSec,
-		TTLSeconds:          ttl,
+		ExecutionID:          job.ID,
+		Token:                proxyToken,
+		IsPrivateLab:         spec.Target.IsPrivateLab,
+		PrivateLabEndpoints:  endpoints,
+		AllowedHosts:         append([]string(nil), spec.Scope.AllowedHosts...),
+		IncludePaths:         append([]string(nil), spec.Scope.IncludePaths...),
+		ExcludePaths:         append([]string(nil), spec.Scope.ExcludePaths...),
+		AllowedMethods:       append([]string(nil), spec.Scope.AllowedMethods...),
+		AllowedAuthPostPaths: deriveAllowedAuthPostPaths(spec.Parameters),
+		AllowActiveScan:      spec.Scope.AllowActiveScan,
+		MaxRequestsPerSec:    spec.Scope.MaxRequestsPerSec,
+		TTLSeconds:           ttl,
 	}
 }
 

@@ -112,10 +112,14 @@ type App struct {
 	sessions   map[string]Session
 	feedbacks  []FeedbackEntry
 	carts      map[string]CartDraft
-	orders     map[string]Order
-	orderSeq   int
-	feedbackSq int
+	orders        map[string]Order
+	orderSeq      int
+	feedbackSq    int
+	ssrfCallbacks map[string]time.Time
 }
+
+// SyntheticTraversalCanary is a non-sensitive canary served only by the isolated lab fixture.
+const SyntheticTraversalCanary = "SENTRIQ_SYNTHETIC_CANARY_9f3a7c1e"
 
 // New constructs a deterministic App pre-seeded with synthetic users and products.
 func New(cfg Config) *App {
@@ -159,6 +163,7 @@ func (a *App) Reset() {
 	a.orders = make(map[string]Order)
 	a.orderSeq = 0
 	a.feedbackSq = 0
+	a.ssrfCallbacks = make(map[string]time.Time)
 
 	a.seedUserLocked("qa_demo", "qa_demo@dummy.lab", "SentriqDemo#2026", "customer", "QA Demo User", 28, "https://dummy-shop.lab", "Default QA automation account")
 	a.seedUserLocked("qa_second", "qa_second@dummy.lab", "SecondPass#2026", "customer", "QA Secondary User", 32, "", "Secondary synthetic test account")
@@ -220,6 +225,10 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /security-lab/reflect", a.handleSecurityLabReflect)
 	mux.HandleFunc("GET /security-lab/api/info", a.handleSecurityLabInfo)
 	mux.HandleFunc("GET /security-lab/debug-info", a.handleSecurityLabDebugInfo)
+	mux.HandleFunc("GET /security-lab/ssrf/fetch", a.handleSecurityLabSSRFFetch)
+	mux.HandleFunc("GET /security-lab/ssrf/callback", a.handleSecurityLabSSRFCallback)
+	mux.HandleFunc("GET /security-lab/ssrf/status", a.handleSecurityLabSSRFStatus)
+	mux.HandleFunc("GET /security-lab/files", a.handleSecurityLabFiles)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.logger.Info("http_access", slog.String("method", r.Method), slog.String("path", r.URL.Path))
@@ -713,6 +722,101 @@ func (a *App) handleSecurityLabDebugInfo(w http.ResponseWriter, _ *http.Request)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"fixture_mode":"lab","secret_exposure":false,"note":"Synthetic endpoint referenced in robots.txt"}`))
+}
+
+var (
+	ssrfTokenRe         = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+	traversalPayloadLit = "../../../../sentriq-lab-canary.txt"
+)
+
+// handleSecurityLabSSRFFetch is a synthetic SSRF fixture that only permits the
+// isolated in-fixture callback sink on the exact target host; metadata, loopback,
+// internal non-lab, and arbitrary external destinations are explicitly rejected.
+func (a *App) handleSecurityLabSSRFFetch(w http.ResponseWriter, r *http.Request) {
+	setIntentionalLabHeaders(w, "")
+	w.Header().Set("Content-Type", "application/json")
+	rawDest := strings.TrimSpace(r.URL.Query().Get("url"))
+	dest, err := url.Parse(rawDest)
+	if rawDest == "" || err != nil || dest.Scheme != "http" || dest.Host == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"fetched": false, "error": "invalid_destination"})
+		return
+	}
+	host := strings.ToLower(dest.Hostname())
+	blocked := host == "localhost" || host == "::1" || host == "169.254.169.254" ||
+		strings.Contains(host, "metadata") || host == "100.100.100.200" || host == "169.254.170.2"
+	if blocked || !strings.EqualFold(dest.Host, r.Host) || dest.Path != "/security-lab/ssrf/callback" {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"fetched": false, "error": "destination_blocked"})
+		return
+	}
+	token := strings.TrimSpace(dest.Query().Get("token"))
+	if !ssrfTokenRe.MatchString(token) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"fetched": false, "error": "invalid_token"})
+		return
+	}
+	a.mu.Lock()
+	a.ssrfCallbacks[token] = a.clock()
+	a.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"fetched":           true,
+		"destination":       "isolated-sink",
+		"callback_received": true,
+	})
+}
+
+// handleSecurityLabSSRFCallback is the synthetic isolated callback sink endpoint.
+func (a *App) handleSecurityLabSSRFCallback(w http.ResponseWriter, r *http.Request) {
+	setIntentionalLabHeaders(w, "")
+	w.Header().Set("Content-Type", "application/json")
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if !ssrfTokenRe.MatchString(token) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"callback_received": false})
+		return
+	}
+	a.mu.Lock()
+	a.ssrfCallbacks[token] = a.clock()
+	a.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"callback_received": true, "destination": "isolated-sink"})
+}
+
+// handleSecurityLabSSRFStatus reports whether the isolated synthetic callback sink saw the token.
+func (a *App) handleSecurityLabSSRFStatus(w http.ResponseWriter, r *http.Request) {
+	setIntentionalLabHeaders(w, "")
+	w.Header().Set("Content-Type", "application/json")
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if !ssrfTokenRe.MatchString(token) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"callback_received": false, "error": "invalid_token"})
+		return
+	}
+	a.mu.RLock()
+	_, seen := a.ssrfCallbacks[token]
+	a.mu.RUnlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"callback_received": seen,
+		"destination":       "isolated-sink",
+	})
+}
+
+// handleSecurityLabFiles is a bounded synthetic path-traversal fixture. It serves a
+// fixed non-sensitive canary only for the exact documented traversal payload and
+// never accesses the host filesystem.
+func (a *App) handleSecurityLabFiles(w http.ResponseWriter, r *http.Request) {
+	setIntentionalLabHeaders(w, "")
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath != traversalPayloadLit {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "file_not_found"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("SENTRIQ synthetic lab canary: " + SyntheticTraversalCanary + "\n"))
 }
 
 func setIntentionalLabHeaders(w http.ResponseWriter, origin string) {

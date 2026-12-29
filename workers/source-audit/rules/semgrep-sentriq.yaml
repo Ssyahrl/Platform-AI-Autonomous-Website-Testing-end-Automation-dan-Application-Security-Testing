@@ -1,0 +1,61 @@
+rules:
+  - id: sentriq-py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: Dynamic code execution via eval() or exec() can lead to arbitrary code execution if input is untrusted.
+    pattern-either:
+      - pattern: eval($X, ...)
+      - pattern: exec($X, ...)
+    metadata:
+      cwe: "CWE-94"
+      owasp: "A03:2021"
+      category: risky_pattern
+      remediation: Avoid eval()/exec(); use safe parsers such as ast.literal_eval() or explicit allowlists.
+
+  - id: sentriq-py-subprocess-shell
+    languages: [python]
+    severity: WARNING
+    message: subprocess invoked with shell=True risks command injection when arguments include external input.
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+    metadata:
+      cwe: "CWE-78"
+      owasp: "A03:2021"
+      category: risky_pattern
+      remediation: Pass command arguments as an array with shell=False.
+
+  - id: sentriq-py-yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: Unsafe yaml.load() without SafeLoader may instantiate arbitrary Python objects.
+    pattern: yaml.load($X)
+    metadata:
+      cwe: "CWE-502"
+      owasp: "A08:2021"
+      category: risky_pattern
+      remediation: Use yaml.safe_load() instead of yaml.load().
+
+  - id: sentriq-go-tls-skip-verify
+    languages: [go]
+    severity: ERROR
+    message: TLS certificate verification disabled via InsecureSkipVerify=true enables MITM attacks.
+    pattern: |
+      tls.Config{..., InsecureSkipVerify: true, ...}
+    metadata:
+      cwe: "CWE-295"
+      owasp: "A02:2021"
+      category: security_config
+      remediation: Remove InsecureSkipVerify or restrict custom CAs explicitly via RootCAs.
+
+  - id: sentriq-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Dynamic evaluation via eval() can enable injection vulnerabilities.
+    pattern: eval($X)
+    metadata:
+      cwe: "CWE-94"
+      owasp: "A03:2021"
+      category: risky_pattern
+      remediation: Replace eval() with safe structured parsing or explicit dispatch logic.

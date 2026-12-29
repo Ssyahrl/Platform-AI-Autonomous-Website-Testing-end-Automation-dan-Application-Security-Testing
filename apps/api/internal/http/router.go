@@ -42,28 +42,36 @@ type ErrorResponse = httpx.ErrorResponse
 
 // Dependencies bundles optional domain services wired into the HTTP router.
 type Dependencies struct {
-	DB                     *sql.DB
-	AuthSvc                *auth.Service
-	AuthHandler            *handlers.AuthHandler
-	AuditHandler           *handlers.AuditHandler
-	ProjectHandler         *handlers.ProjectHandler
-	TargetHandler          *handlers.TargetHandler
-	ScopeHandler           *handlers.ScopeHandler
-	TargetAccountHandler   *handlers.TargetAccountHandler
-	AIModelHandler         *handlers.AIModelHandler
-	FeatureHandler         *handlers.FeatureHandler
-	ExplorationHandler     *handlers.ExplorationHandler
-	PlanHandler            *handlers.PlanHandler
-	TestCaseHandler        *handlers.TestCaseHandler
-	ApprovalHandler        *handlers.ApprovalHandler
-	ExecutionHandler       *handlers.ExecutionHandler
-	EvidenceHandler        *handlers.EvidenceHandler
-	DefectHandler          *handlers.DefectHandler
-	SecurityFindingHandler *handlers.SecurityFindingHandler
-	SourceAuditHandler     *handlers.SourceAuditHandler
-	ReportHandler          *handlers.ReportHandler
-	WorkerTokenVerifier    *execution.WorkerTokenVerifier
-	WorkerIngestHandler    *handlers.WorkerIngestHandler
+	DB                       *sql.DB
+	AuthSvc                  *auth.Service
+	AuthHandler              *handlers.AuthHandler
+	AuditHandler             *handlers.AuditHandler
+	ProjectHandler           *handlers.ProjectHandler
+	TargetHandler            *handlers.TargetHandler
+	ScopeHandler             *handlers.ScopeHandler
+	TargetAccountHandler     *handlers.TargetAccountHandler
+	AIModelHandler           *handlers.AIModelHandler
+	FeatureHandler           *handlers.FeatureHandler
+	ExplorationHandler       *handlers.ExplorationHandler
+	PlanHandler              *handlers.PlanHandler
+	TestCaseHandler          *handlers.TestCaseHandler
+	ApprovalHandler          *handlers.ApprovalHandler
+	ExecutionHandler         *handlers.ExecutionHandler
+	ExploitationHandler      *handlers.ExploitationHandler
+	EvidenceHandler          *handlers.EvidenceHandler
+	DefectHandler            *handlers.DefectHandler
+	SecurityFindingHandler   *handlers.SecurityFindingHandler
+	SourceAuditHandler       *handlers.SourceAuditHandler
+	UnifiedFindingsHandler   *handlers.UnifiedFindingsHandler
+	ReportHandler            *handlers.ReportHandler
+	AutonomousTurnHandler    *handlers.AutonomousTurnHandler
+	DashboardHandler         *handlers.DashboardHandler
+	GovernanceHandler        *handlers.GovernanceHandler
+	AIAssistantHandler       *handlers.AIAssistantHandler
+	SecurityMultiToolHandler *handlers.SecurityMultiToolHandler
+	GitHubHandler            *handlers.GitHubHandler
+	WorkerTokenVerifier      *execution.WorkerTokenVerifier
+	WorkerIngestHandler      *handlers.WorkerIngestHandler
 }
 
 // NewRouter builds the main Chi router without external dependencies (bootstrap/test mode).
@@ -125,6 +133,38 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 						protected.Post("/logout", deps.AuthHandler.HandleLogout)
 						protected.Get("/me", deps.AuthHandler.HandleMe)
 						protected.Post("/invitations", deps.AuthHandler.HandleCreateInvitation)
+					})
+				})
+			}
+
+			if deps.DashboardHandler != nil && deps.AuthSvc != nil {
+				rest.Group(func(protected chi.Router) {
+					protected.Use(middleware.RequireAuth(deps.AuthSvc))
+					protected.Get("/dashboard/summary", deps.DashboardHandler.HandleSummary)
+				})
+			}
+
+			if deps.GovernanceHandler != nil && deps.AuthSvc != nil {
+				rest.Group(func(protected chi.Router) {
+					protected.Use(middleware.RequireAuth(deps.AuthSvc))
+					protected.Get("/settings/governance", deps.GovernanceHandler.HandleGet)
+					protected.Put("/settings/governance", deps.GovernanceHandler.HandleUpdate)
+				})
+			}
+
+			if deps.AIAssistantHandler != nil && deps.AuthSvc != nil {
+				rest.Group(func(aiSessRouter chi.Router) {
+					aiSessRouter.Use(middleware.RequireAuth(deps.AuthSvc))
+					aiSessRouter.Get("/ai/sessions", deps.AIAssistantHandler.HandleListSessions)
+					aiSessRouter.Post("/ai/sessions", deps.AIAssistantHandler.HandleCreateSession)
+
+					aiSessRouter.Group(func(item chi.Router) {
+						item.Use(deps.AIAssistantHandler.RequireValidSessionID)
+						item.Use(middleware.RequireResourceOwner(deps.AIAssistantHandler.LookupSessionOwner, middleware.OwnershipPolicy{
+							HideExistenceOnForbidden: false,
+						}))
+						item.Get("/ai/sessions/{sessionId}", deps.AIAssistantHandler.HandleGetSession)
+						item.Post("/ai/sessions/{sessionId}/messages", deps.AIAssistantHandler.HandleSendMessage)
 					})
 				})
 			}
@@ -193,10 +233,48 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 							item.Get("/projects/{projectId}/source-audit-findings", deps.SourceAuditHandler.HandleList)
 							item.Get("/projects/{projectId}/source-audit-findings/export", deps.SourceAuditHandler.HandleExport)
 						}
+						if deps.UnifiedFindingsHandler != nil {
+							item.Get("/projects/{projectId}/unified-security-findings", deps.UnifiedFindingsHandler.HandleList)
+						}
 						if deps.ReportHandler != nil {
 							item.Get("/projects/{projectId}/reports", deps.ReportHandler.HandleList)
 							item.Post("/projects/{projectId}/reports", deps.ReportHandler.HandleCreate)
 						}
+						if deps.AIAssistantHandler != nil {
+							item.Post("/projects/{projectId}/ai/generate-plan", deps.AIAssistantHandler.HandleGeneratePlan)
+						}
+						if deps.SecurityMultiToolHandler != nil {
+							item.Post("/projects/{projectId}/security/multi-tool-run", deps.SecurityMultiToolHandler.HandleRun)
+						}
+						if deps.GitHubHandler != nil {
+							item.Get("/projects/{projectId}/github/repositories", deps.GitHubHandler.HandleListProjectRepositories)
+							item.Post("/projects/{projectId}/github/repositories/associate", deps.GitHubHandler.HandleAssociateRepository)
+							item.Get("/projects/{projectId}/targets/{targetId}/github/metadata", deps.GitHubHandler.HandleGetTargetMetadata)
+							item.Get("/projects/{projectId}/targets/{targetId}/github/tree", deps.GitHubHandler.HandleGetTargetTree)
+							item.Get("/projects/{projectId}/targets/{targetId}/github/contents", deps.GitHubHandler.HandleGetTargetContent)
+						}
+					})
+				})
+			}
+
+			if deps.GitHubHandler != nil && deps.AuthSvc != nil {
+				rest.Group(func(ghRouter chi.Router) {
+					ghRouter.Use(middleware.RequireAuth(deps.AuthSvc))
+					ghRouter.Get("/integrations/github/connections", deps.GitHubHandler.HandleListConnections)
+					ghRouter.Post("/integrations/github/connections", deps.GitHubHandler.HandleCreateConnection)
+
+					ghRouter.Group(func(item chi.Router) {
+						item.Use(deps.GitHubHandler.RequireValidConnectionID)
+						item.Use(middleware.RequireResourceOwner(deps.GitHubHandler.LookupConnectionOwner, middleware.OwnershipPolicy{
+							HideExistenceOnForbidden: false,
+						}))
+						item.Get("/integrations/github/connections/{connectionId}", deps.GitHubHandler.HandleGetConnection)
+						item.Post("/integrations/github/connections/{connectionId}/validate", deps.GitHubHandler.HandleValidateConnection)
+						item.Post("/integrations/github/connections/{connectionId}/disconnect", deps.GitHubHandler.HandleDisconnectConnection)
+						item.Get("/integrations/github/connections/{connectionId}/repositories", deps.GitHubHandler.HandleListRepositories)
+						item.Get("/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}", deps.GitHubHandler.HandleGetRepositoryMetadata)
+						item.Get("/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}/tree", deps.GitHubHandler.HandleGetRepositoryTree)
+						item.Get("/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}/contents", deps.GitHubHandler.HandleGetRepositoryContent)
 					})
 				})
 			}
@@ -263,6 +341,9 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 					expRouter.Get("/explorations/{explorationId}/inventory/elements", deps.ExplorationHandler.HandleListInventoryElements)
 					expRouter.Get("/explorations/{explorationId}/inventory/links", deps.ExplorationHandler.HandleListInventoryLinks)
 					expRouter.Get("/explorations/{explorationId}/inventory/receipt", deps.ExplorationHandler.HandleGetInventoryReceipt)
+					if deps.AIAssistantHandler != nil {
+						expRouter.Post("/explorations/{explorationId}/generate-test-cases", deps.AIAssistantHandler.HandleGenerateExplorationTestCases)
+					}
 				})
 			}
 
@@ -319,7 +400,43 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 						if deps.EvidenceHandler != nil {
 							item.Get("/executions/{executionId}/evidence", deps.EvidenceHandler.HandleListForExecution)
 						}
+						if deps.AutonomousTurnHandler != nil {
+							item.Get("/executions/{executionId}/turns", deps.AutonomousTurnHandler.HandleListTurns)
+							item.Get("/executions/{executionId}/turns/recovery", deps.AutonomousTurnHandler.HandleGetTurnRecovery)
+							item.Get("/executions/{executionId}/turns/{seq}", deps.AutonomousTurnHandler.HandleGetTurn)
+						}
+						if deps.AIAssistantHandler != nil {
+							item.Post("/executions/{executionId}/ai/analyze", deps.AIAssistantHandler.HandleAnalyzeExecution)
+						}
 					})
+				})
+			}
+
+			if deps.ExploitationHandler != nil && deps.AuthSvc != nil {
+				rest.Group(func(expRouter chi.Router) {
+					expRouter.Use(middleware.RequireAuth(deps.AuthSvc))
+					expRouter.Get("/exploitation/poc-registry", deps.ExploitationHandler.HandleListRegistry)
+					expRouter.Get("/exploitation/poc-registry/{pocId}", deps.ExploitationHandler.HandleGetRegistry)
+					expRouter.Get("/exploitation/eligibility", deps.ExploitationHandler.HandleEligibility)
+					expRouter.Get("/exploitation/requests", deps.ExploitationHandler.HandleListRequests)
+					expRouter.Post("/exploitation/requests", deps.ExploitationHandler.HandleCreateRequest)
+					expRouter.Get("/exploitation/requests/{requestId}", deps.ExploitationHandler.HandleGetRequest)
+					expRouter.Post("/exploitation/requests/{requestId}/execute", deps.ExploitationHandler.HandleExecuteRequest)
+					expRouter.Post("/exploitation/requests/{requestId}/cancel", deps.ExploitationHandler.HandleCancelRequest)
+					expRouter.Get("/exploitation/approvals", deps.ExploitationHandler.HandleListApprovals)
+					expRouter.Get("/exploitation/approvals/{approvalId}", deps.ExploitationHandler.HandleGetApproval)
+					expRouter.Post("/exploitation/approvals/{approvalId}/approve", deps.ExploitationHandler.HandleApproveApproval)
+					expRouter.Post("/exploitation/approvals/{approvalId}/reject", deps.ExploitationHandler.HandleRejectApproval)
+					expRouter.Get("/exploitation/executions", deps.ExploitationHandler.HandleListExecutions)
+					expRouter.Get("/exploitation/executions/{executionId}", deps.ExploitationHandler.HandleGetExecution)
+					expRouter.Get("/exploitation/executions/{executionId}/status", deps.ExploitationHandler.HandleGetExecutionStatus)
+					expRouter.Post("/exploitation/executions/{executionId}/cancel", deps.ExploitationHandler.HandleCancelExecution)
+					expRouter.Get("/exploitation/executions/{executionId}/verification", deps.ExploitationHandler.HandleGetVerification)
+					expRouter.Get("/exploitation/executions/{executionId}/evidence", deps.ExploitationHandler.HandleListEvidence)
+					expRouter.Get("/exploitation/evidence/{evidenceId}/download", deps.ExploitationHandler.HandleDownloadEvidence)
+					expRouter.Get("/exploitation/history", deps.ExploitationHandler.HandleHistory)
+					expRouter.Post("/exploitation/ai/recommend", deps.ExploitationHandler.HandleAIRecommend)
+					expRouter.Post("/exploitation/ai/interpret", deps.ExploitationHandler.HandleAIInterpret)
 				})
 			}
 
@@ -348,6 +465,7 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 			}
 
 			if deps.SecurityFindingHandler != nil && deps.AuthSvc != nil {
+				rest.With(middleware.RequireAuth(deps.AuthSvc)).Get("/security/validators", deps.SecurityFindingHandler.HandleListValidators)
 				rest.Group(func(secRouter chi.Router) {
 					secRouter.Use(middleware.RequireAuth(deps.AuthSvc))
 					secRouter.Use(deps.SecurityFindingHandler.RequireValidFindingID)
@@ -356,6 +474,11 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 					}))
 					secRouter.Get("/security-findings/{findingId}", deps.SecurityFindingHandler.HandleGetDetail)
 					secRouter.Patch("/security-findings/{findingId}", deps.SecurityFindingHandler.HandleUpdate)
+					secRouter.Get("/security-findings/{findingId}/verification", deps.SecurityFindingHandler.HandleGetLatestVerification)
+					secRouter.Get("/security-findings/{findingId}/verification/history", deps.SecurityFindingHandler.HandleListVerificationHistory)
+					secRouter.Post("/security-findings/{findingId}/validate-evidence", deps.SecurityFindingHandler.HandleValidateEvidence)
+					secRouter.Post("/security-findings/{findingId}/confirm", deps.SecurityFindingHandler.HandleConfirm)
+					secRouter.Post("/security-findings/{findingId}/status-override", deps.SecurityFindingHandler.HandleStatusOverride)
 				})
 			}
 
@@ -368,6 +491,11 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 					}))
 					saRouter.Get("/source-audit-findings/{findingId}", deps.SourceAuditHandler.HandleGetDetail)
 					saRouter.Patch("/source-audit-findings/{findingId}", deps.SourceAuditHandler.HandleUpdate)
+					saRouter.Get("/source-audit-findings/{findingId}/verification", deps.SourceAuditHandler.HandleGetLatestVerification)
+					saRouter.Get("/source-audit-findings/{findingId}/verification/history", deps.SourceAuditHandler.HandleListVerificationHistory)
+					saRouter.Post("/source-audit-findings/{findingId}/validate-evidence", deps.SourceAuditHandler.HandleValidateEvidence)
+					saRouter.Post("/source-audit-findings/{findingId}/confirm", deps.SourceAuditHandler.HandleConfirm)
+					saRouter.Post("/source-audit-findings/{findingId}/status-override", deps.SourceAuditHandler.HandleStatusOverride)
 				})
 			}
 
@@ -390,6 +518,12 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 					workerRouter.Post("/internal/executions/{executionId}/token/renew", deps.WorkerIngestHandler.HandleRenewToken)
 					workerRouter.Post("/internal/executions/{executionId}/evidence", deps.WorkerIngestHandler.HandleStageEvidence)
 					workerRouter.Post("/internal/executions/{executionId}/result", deps.WorkerIngestHandler.HandleIngestResult)
+					if deps.AutonomousTurnHandler != nil {
+						workerRouter.Post("/internal/executions/{executionId}/turns/observations", deps.AutonomousTurnHandler.HandleInternalSubmitObservation)
+						workerRouter.Post("/internal/executions/{executionId}/turns/commands", deps.AutonomousTurnHandler.HandleInternalIssueCommand)
+						workerRouter.Get("/internal/executions/{executionId}/turns/{seq}/command", deps.AutonomousTurnHandler.HandleInternalGetCommand)
+						workerRouter.Post("/internal/executions/{executionId}/turns/{seq}/result", deps.AutonomousTurnHandler.HandleInternalSubmitResult)
+					}
 				})
 			}
 
@@ -427,6 +561,46 @@ func NewRouterWithDeps(cfg config.Config, logger *slog.Logger, deps Dependencies
 				})
 			}
 		})
+
+		// On-demand AI identifier verification routes use a bounded timeout accommodating
+		// configured local model cold-load/inference without extending all REST endpoints.
+		verifyHTTPTimeout := cfg.RequestTimeout
+		if cfg.AIVerifyLocalTimeout+5*time.Second > verifyHTTPTimeout {
+			verifyHTTPTimeout = cfg.AIVerifyLocalTimeout + 5*time.Second
+		}
+		if cfg.AIVerifyTimeout+5*time.Second > verifyHTTPTimeout {
+			verifyHTTPTimeout = cfg.AIVerifyTimeout + 5*time.Second
+		}
+		if verifyHTTPTimeout > 130*time.Second {
+			verifyHTTPTimeout = 130 * time.Second
+		}
+		if verifyHTTPTimeout > 0 {
+			v1.Group(func(verifyGrp chi.Router) {
+				verifyGrp.Use(chimw.Timeout(verifyHTTPTimeout))
+				if deps.SecurityFindingHandler != nil && deps.AuthSvc != nil {
+					verifyGrp.Group(func(secVerify chi.Router) {
+						secVerify.Use(middleware.RequireAuth(deps.AuthSvc))
+						secVerify.Use(deps.SecurityFindingHandler.RequireValidFindingID)
+						secVerify.Use(middleware.RequireResourceOwner(deps.SecurityFindingHandler.LookupOwner, middleware.OwnershipPolicy{
+							HideExistenceOnForbidden: false,
+						}))
+						secVerify.Post("/security-findings/{findingId}/verify-identifiers", deps.SecurityFindingHandler.HandleVerifyIdentifiers)
+						secVerify.Post("/security-findings/{findingId}/triage", deps.SecurityFindingHandler.HandleTriage)
+					})
+				}
+				if deps.SourceAuditHandler != nil && deps.AuthSvc != nil {
+					verifyGrp.Group(func(saVerify chi.Router) {
+						saVerify.Use(middleware.RequireAuth(deps.AuthSvc))
+						saVerify.Use(deps.SourceAuditHandler.RequireValidFindingID)
+						saVerify.Use(middleware.RequireResourceOwner(deps.SourceAuditHandler.LookupOwner, middleware.OwnershipPolicy{
+							HideExistenceOnForbidden: false,
+						}))
+						saVerify.Post("/source-audit-findings/{findingId}/verify-identifiers", deps.SourceAuditHandler.HandleVerifyIdentifiers)
+						saVerify.Post("/source-audit-findings/{findingId}/review", deps.SourceAuditHandler.HandleReview)
+					})
+				}
+			})
+		}
 
 		// Long-lived SSE execution event stream bypasses cfg.RequestTimeout;
 		// Handler additionally clears net/http WriteTimeout via ResponseController.

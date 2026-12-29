@@ -139,7 +139,14 @@ type Service struct {
 	maxArtifacts      int
 	nowFn             func() time.Time
 	txTimeout         time.Duration
+	findingsPersistTx func(ctx context.Context, tx *sql.Tx, job Job, executionResultID string, rawItems []byte) error
 	_                 sync.Mutex
+}
+
+// SetFindingsPersistHookForTest installs an optional transactional hook invoked inside
+// IngestWorkerResult after evidence insert and before commit (strictly for failure/rollback tests).
+func (s *Service) SetFindingsPersistHookForTest(fn func(ctx context.Context, tx *sql.Tx, job Job, executionResultID string, rawItems []byte) error) {
+	s.findingsPersistTx = fn
 }
 
 // NewService constructs a Service from a PostgreSQL handle, Repository, and AuditRecorder.

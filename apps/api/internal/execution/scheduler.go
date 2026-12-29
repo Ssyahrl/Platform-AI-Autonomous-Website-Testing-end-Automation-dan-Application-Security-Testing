@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -13,48 +14,59 @@ import (
 
 // SchedulerConfig configures background lifecycle tasks wired to Control Plane server startup.
 type SchedulerConfig struct {
-	ApprovalSweepInterval time.Duration
-	StaleReapInterval     time.Duration
-	OrphanReapInterval    time.Duration
-	EvidenceOrphanGrace   time.Duration
-	ReapConfig            ReapConfig
+	ApprovalSweepInterval  time.Duration
+	StaleReapInterval      time.Duration
+	OrphanReapInterval     time.Duration
+	RetentionSweepInterval time.Duration
+	EvidenceOrphanGrace    time.Duration
+	ReapConfig             ReapConfig
 }
 
 // SchedulerStats captures atomic execution counts for observability and testing.
 type SchedulerStats struct {
-	ApprovalSweepRuns   int64
-	ApprovalSweepErrors int64
-	StaleReapRuns       int64
-	StaleReapErrors     int64
-	OrphanReapRuns      int64
-	OrphanReapErrors    int64
+	ApprovalSweepRuns     int64
+	ApprovalSweepErrors   int64
+	StaleReapRuns         int64
+	StaleReapErrors       int64
+	OrphanReapRuns        int64
+	OrphanReapErrors      int64
+	RetentionSweepRuns    int64
+	RetentionSweepErrors  int64
+	RetentionDeletedFiles int64
 }
 
 // LifecycleScheduler owns background execution governance tasks:
 //   - Approval TTL Sweeper (SweepExpiredApprovals)
 //   - Stale Job Reaper (ReapStaleJobs)
 //   - Orphaned Secret Directory Cleanup (ReapOrphanedSecretDirs)
+//   - 30-day Evidence Retention Sweeper (SweepExpiredEvidence)
 //
 // Transient DB failures are logged and tolerated so all loops resume cleanly when DB connectivity
 // returns. Start prevents double-scheduling and Wait guarantees zero leaked goroutines on shutdown.
 type LifecycleScheduler struct {
-	svc          *Service
-	repo         *Repository
-	mat          *FileSecretMaterializer
-	blobStore    evidence.BlobStore
-	evidenceRepo *evidence.Repository
-	cfg          SchedulerConfig
-	logger       *slog.Logger
+	svc                 *Service
+	repo                *Repository
+	mat                 *FileSecretMaterializer
+	blobStore           evidence.BlobStore
+	evidenceRepo        *evidence.Repository
+	retentionDB         *sql.DB
+	retentionStorageDir string
+	retentionDays       int
+	cfg                 SchedulerConfig
+	logger              *slog.Logger
 
 	started atomic.Bool
 	wg      sync.WaitGroup
 
-	approvalRuns   atomic.Int64
-	approvalErrors atomic.Int64
-	reapRuns       atomic.Int64
-	reapErrors     atomic.Int64
-	orphanRuns     atomic.Int64
-	orphanErrors   atomic.Int64
+	approvalRuns          atomic.Int64
+	approvalErrors        atomic.Int64
+	reapRuns              atomic.Int64
+	reapErrors            atomic.Int64
+	orphanRuns            atomic.Int64
+	orphanErrors          atomic.Int64
+	retentionRuns         atomic.Int64
+	retentionErrors       atomic.Int64
+	retentionDeletedFiles atomic.Int64
 }
 
 // SchedulerOption configures optional background maintenance hooks on LifecycleScheduler.
@@ -65,6 +77,18 @@ func WithEvidenceOrphanReaper(store evidence.BlobStore, repo *evidence.Repositor
 	return func(s *LifecycleScheduler) {
 		s.blobStore = store
 		s.evidenceRepo = repo
+	}
+}
+
+// WithEvidenceRetentionSweeper enables periodic ADR-006 retention sweeps deleting expired evidence blobs safely.
+func WithEvidenceRetentionSweeper(db *sql.DB, storageDir string, retentionDays int) SchedulerOption {
+	return func(s *LifecycleScheduler) {
+		s.retentionDB = db
+		s.retentionStorageDir = storageDir
+		if retentionDays <= 0 {
+			retentionDays = evidence.DefaultRetentionDays
+		}
+		s.retentionDays = retentionDays
 	}
 }
 
@@ -91,6 +115,11 @@ func NewLifecycleScheduler(
 	}
 	if _, err := NormalizePollInterval(cfg.OrphanReapInterval); err != nil {
 		return nil, fmt.Errorf("invalid orphan reap interval: %w", err)
+	}
+	if cfg.RetentionSweepInterval != 0 {
+		if _, err := NormalizePollInterval(cfg.RetentionSweepInterval); err != nil {
+			return nil, fmt.Errorf("invalid retention sweep interval: %w", err)
+		}
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -122,6 +151,13 @@ func (s *LifecycleScheduler) Start(ctx context.Context) error {
 	if s.mat != nil || (s.blobStore != nil && s.evidenceRepo != nil) {
 		s.launchLoop(ctx, "orphan_reaper", s.cfg.OrphanReapInterval, s.stepOrphanReap)
 	}
+	if s.retentionDB != nil && s.retentionStorageDir != "" {
+		interval := s.cfg.RetentionSweepInterval
+		if interval <= 0 {
+			interval = 6 * time.Hour
+		}
+		s.launchLoop(ctx, "evidence_retention_sweeper", interval, s.stepRetentionSweep)
+	}
 	return nil
 }
 
@@ -133,12 +169,15 @@ func (s *LifecycleScheduler) Wait() {
 // Stats returns a point-in-time snapshot of run and transient-error counts.
 func (s *LifecycleScheduler) Stats() SchedulerStats {
 	return SchedulerStats{
-		ApprovalSweepRuns:   s.approvalRuns.Load(),
-		ApprovalSweepErrors: s.approvalErrors.Load(),
-		StaleReapRuns:       s.reapRuns.Load(),
-		StaleReapErrors:     s.reapErrors.Load(),
-		OrphanReapRuns:      s.orphanRuns.Load(),
-		OrphanReapErrors:    s.orphanErrors.Load(),
+		ApprovalSweepRuns:     s.approvalRuns.Load(),
+		ApprovalSweepErrors:   s.approvalErrors.Load(),
+		StaleReapRuns:         s.reapRuns.Load(),
+		StaleReapErrors:       s.reapErrors.Load(),
+		OrphanReapRuns:        s.orphanRuns.Load(),
+		OrphanReapErrors:      s.orphanErrors.Load(),
+		RetentionSweepRuns:    s.retentionRuns.Load(),
+		RetentionSweepErrors:  s.retentionErrors.Load(),
+		RetentionDeletedFiles: s.retentionDeletedFiles.Load(),
 	}
 }
 
@@ -150,14 +189,19 @@ func (s *LifecycleScheduler) launchLoop(ctx context.Context, name string, interv
 			slog.String("task", name),
 			slog.Duration("interval", interval),
 		)
-		_ = RunPeriodic(ctx, interval, func(tickCtx context.Context) error {
+		if err := RunPeriodic(ctx, interval, func(tickCtx context.Context) error {
 			if tickCtx.Err() != nil {
 				return tickCtx.Err()
 			}
 			fn(tickCtx)
 			// Return nil so transient DB errors never kill the periodic loop permanently.
 			return nil
-		})
+		}); err != nil {
+			s.logger.Warn("execution_scheduler_loop_error",
+				slog.String("task", name),
+				slog.String("error", err.Error()),
+			)
+		}
 		s.logger.Info("execution_scheduler_stopped", slog.String("task", name))
 	}()
 }
@@ -212,5 +256,27 @@ func (s *LifecycleScheduler) stepOrphanReap(ctx context.Context) {
 				slog.Int("removed_blobs", rep.RemovedBlobs),
 			)
 		}
+	}
+}
+
+func (s *LifecycleScheduler) stepRetentionSweep(ctx context.Context) {
+	s.retentionRuns.Add(1)
+	rep, err := evidence.SweepExpiredEvidence(ctx, s.retentionDB, s.retentionStorageDir, s.retentionDays, time.Now().UTC())
+	if err != nil {
+		s.retentionErrors.Add(1)
+		s.logger.Warn("evidence_retention_sweep_error", slog.String("error", err.Error()))
+		return
+	}
+	if len(rep.Errors) > 0 {
+		s.retentionErrors.Add(int64(len(rep.Errors)))
+	}
+	if rep.DeletedFiles > 0 {
+		s.retentionDeletedFiles.Add(int64(rep.DeletedFiles))
+		s.logger.Info("evidence_retention_sweep_completed",
+			slog.Int("scanned_rows", rep.ScannedRows),
+			slog.Int("deleted_files", rep.DeletedFiles),
+			slog.Int("skipped_files", rep.SkippedFiles),
+			slog.String("cutoff_utc", rep.CutoffUTC),
+		)
 	}
 }

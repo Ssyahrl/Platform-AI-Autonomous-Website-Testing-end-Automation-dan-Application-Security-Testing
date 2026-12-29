@@ -24,6 +24,11 @@ apps/web/.vite/
 workers/**/dist/
 workers/**/dist-test/
 dist-test/
+*.tsbuildinfo
+
+# Python Bytecode
+__pycache__/
+*.pyc
 
 # Runtime Data, Dumps & Evidence (root-anchored so apps/api/internal/evidence/ is tracked!)
 /evidence/

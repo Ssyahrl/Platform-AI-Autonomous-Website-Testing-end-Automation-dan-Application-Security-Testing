@@ -393,9 +393,13 @@ func (h *PlanHandler) HandleCreateSourceAudit(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	tools, ok := extractAnalyzers(req.Parameters)
+	tools, ok, errMsg := extractAnalyzers(req.Parameters)
 	if !ok {
-		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "Field 'parameters.analyzers' must be a non-empty array of analyzer names", nil)
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", errMsg, nil)
+		return
+	}
+	if errMsg := validateSourceAuditParameters(req.Parameters); errMsg != "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", errMsg, nil)
 		return
 	}
 	planStatus := ""
@@ -563,24 +567,76 @@ func parsePlanListFilter(r *http.Request) (plan.ListFilter, string, bool) {
 	return filter, "", true
 }
 
-func extractAnalyzers(params map[string]any) ([]string, bool) {
+var allowedSourceAuditAnalyzers = map[string]struct{}{
+	"gitleaks":        {},
+	"semgrep":         {},
+	"ai_audit_hybrid": {},
+}
+
+var allowedSourceAuditProfiles = map[string]struct{}{
+	"quick":    {},
+	"standard": {},
+	"deep":     {},
+}
+
+func extractAnalyzers(params map[string]any) ([]string, bool, string) {
 	raw, exists := params["analyzers"]
 	if !exists || raw == nil {
-		return nil, false
+		return nil, false, "Field 'parameters.analyzers' must be a non-empty array of analyzer names"
 	}
 	arr, ok := raw.([]any)
 	if !ok || len(arr) == 0 {
-		return nil, false
+		return nil, false, "Field 'parameters.analyzers' must be a non-empty array of analyzer names"
 	}
+	seen := make(map[string]struct{}, len(arr))
 	out := make([]string, 0, len(arr))
 	for _, item := range arr {
 		s, ok := item.(string)
 		if !ok || strings.TrimSpace(s) == "" {
-			return nil, false
+			return nil, false, "Field 'parameters.analyzers' entries must be non-empty strings"
 		}
-		out = append(out, s)
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if _, allowed := allowedSourceAuditAnalyzers[norm]; !allowed {
+			return nil, false, "Unsupported analyzer '" + norm + "'; allowed: gitleaks, semgrep, ai_audit_hybrid"
+		}
+		if _, dup := seen[norm]; dup {
+			return nil, false, "Duplicate analyzer '" + norm + "' in parameters.analyzers"
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
 	}
-	return out, true
+	return out, true, ""
+}
+
+func validateSourceAuditParameters(params map[string]any) string {
+	for k := range params {
+		switch k {
+		case "analyzers", "commit_sha", "audit_profile":
+		default:
+			return "Unsupported field 'parameters." + k + "' for source audit plan"
+		}
+	}
+	if rawSHA, exists := params["commit_sha"]; exists && rawSHA != nil {
+		sha, ok := rawSHA.(string)
+		if !ok || len(sha) != 40 {
+			return "Field 'parameters.commit_sha' must be a 40-char lowercase hex SHA-1"
+		}
+		for _, ch := range sha {
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+				return "Field 'parameters.commit_sha' must be a 40-char lowercase hex SHA-1"
+			}
+		}
+	}
+	if rawProf, exists := params["audit_profile"]; exists && rawProf != nil {
+		prof, ok := rawProf.(string)
+		if !ok {
+			return "Field 'parameters.audit_profile' must be a string (quick, standard, deep)"
+		}
+		if _, allowed := allowedSourceAuditProfiles[strings.ToLower(strings.TrimSpace(prof))]; !allowed {
+			return "Invalid 'parameters.audit_profile'; allowed: quick, standard, deep"
+		}
+	}
+	return ""
 }
 
 func (h *PlanHandler) writeServiceError(w http.ResponseWriter, r *http.Request, logEvent string, err error) {

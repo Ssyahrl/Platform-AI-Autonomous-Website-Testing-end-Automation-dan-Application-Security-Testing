@@ -25,6 +25,8 @@ const (
 
 	// AuthStatusDeclaredAuthorized marks a target explicitly declared authorized by the QA engineer.
 	AuthStatusDeclaredAuthorized = "declared_authorized"
+	// AuthStatusVerified marks a target whose authorization was explicitly verified (migration 00017).
+	AuthStatusVerified = "verified"
 	// AuthStatusPendingVerification marks a target pending authorization verification.
 	AuthStatusPendingVerification = "pending_verification"
 	// AuthStatusRevoked marks a target whose testing authorization has been revoked.
@@ -207,7 +209,7 @@ func IsValidTargetType(t string) bool {
 
 // IsValidAuthorizationStatus checks whether s is a valid authorization_status enum value.
 func IsValidAuthorizationStatus(s string) bool {
-	return s == AuthStatusDeclaredAuthorized || s == AuthStatusPendingVerification || s == AuthStatusRevoked
+	return s == AuthStatusDeclaredAuthorized || s == AuthStatusVerified || s == AuthStatusPendingVerification || s == AuthStatusRevoked
 }
 
 // IsValidAuthConfigType checks whether t is a supported AuthConfigInput type.

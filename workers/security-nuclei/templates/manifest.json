@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0",
+  "templates": [
+    {
+      "id": "sentriq-missing-csp",
+      "file": "sentriq-missing-csp.yaml",
+      "classification": "SAFE_PASSIVE",
+      "sha256": "a540905eaec8ea3233c8e5e018b57cac7615c7ce720f0d91a519565b4295b5d6",
+      "reviewed": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentriq-missing-permissions-policy",
+      "file": "sentriq-missing-permissions-policy.yaml",
+      "classification": "SAFE_PASSIVE",
+      "sha256": "131dc69b07548c23016161ce1392742d71a289df8c463881e59680922bfe16a0",
+      "reviewed": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentriq-missing-referrer-policy",
+      "file": "sentriq-missing-referrer-policy.yaml",
+      "classification": "SAFE_PASSIVE",
+      "sha256": "47cf92292660879caa409e70a27f70a81b4251d5c4c467b13d9446f35bc49596",
+      "reviewed": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentriq-missing-x-content-type-options",
+      "file": "sentriq-missing-x-content-type-options.yaml",
+      "classification": "SAFE_PASSIVE",
+      "sha256": "5b19d3ee6fe095558107bec6f0ba7c51182caaf36ea3635d757d0eef349b73a3",
+      "reviewed": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentriq-missing-x-frame-options",
+      "file": "sentriq-missing-x-frame-options.yaml",
+      "classification": "SAFE_PASSIVE",
+      "sha256": "25e9b31a30b171a6a892144b260b36ad8693e51a40ff10fa6b9b75c29937b48e",
+      "reviewed": true,
+      "version": "1.0.0"
+    }
+  ]
+}

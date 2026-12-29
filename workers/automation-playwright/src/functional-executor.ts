@@ -289,6 +289,29 @@ export async function runFunctionalExecutor(
     }
   };
 
+  const registerHarArtifact = (relPath: string): void => {
+    if (!artifactsMap.has(relPath)) {
+      artifactsMap.set(relPath, {
+        evidence_type: 'network_har',
+        relative_path: relPath,
+        mime_type: 'application/json',
+      });
+    }
+  };
+
+  const registerVideoArtifact = (relPath: string): void => {
+    if (!artifactsMap.has(relPath)) {
+      artifactsMap.set(relPath, {
+        evidence_type: 'video',
+        relative_path: relPath,
+        mime_type: 'video/webm',
+      });
+    }
+  };
+
+  const captureHarEnabled = spec.parameters?.capture_har === true;
+  const captureVideoEnabled = spec.parameters?.capture_video === true;
+
   const buildPayload = (
     overrideReason?: 'timeout' | 'cancelled',
     overrideDetail?: string,
@@ -396,13 +419,27 @@ export async function runFunctionalExecutor(
     let lastObservedUrl = spec.target.url;
     const traceRelPath = scenarios.length === 1 ? 'traces/trace.zip' : `traces/${tcSlug}-trace.zip`;
     const traceAbsPath = path.join(outDir, traceRelPath);
+    const harRelPath = scenarios.length === 1 ? 'har/network.har' : `har/${tcSlug}-network.har`;
+    const harAbsPath = path.join(outDir, harRelPath);
+    const videoRelPath = scenarios.length === 1 ? 'videos/session.webm' : `videos/${tcSlug}-session.webm`;
+    const videoAbsDir = path.join(outDir, 'videos', tcSlug);
+    let recordedPage: Page | null = null;
 
     try {
-      scenarioContext = await session.browser.newContext({
+      const ctxOptions: Parameters<BrowserSession['browser']['newContext']>[0] = {
         viewport: { width: 1280, height: 720 },
         serviceWorkers: 'block',
         acceptDownloads: false,
-      });
+      };
+      if (captureHarEnabled) {
+        ensureDirNoSymlink(path.dirname(harAbsPath));
+        ctxOptions.recordHar = { path: harAbsPath, mode: 'minimal', content: 'omit' };
+      }
+      if (captureVideoEnabled) {
+        ensureDirNoSymlink(videoAbsDir);
+        ctxOptions.recordVideo = { dir: videoAbsDir, size: { width: 1280, height: 720 } };
+      }
+      scenarioContext = await session.browser.newContext(ctxOptions);
       try {
         await scenarioContext.tracing.start({
           screenshots: true,
@@ -414,6 +451,7 @@ export async function runFunctionalExecutor(
         tracingActive = false;
       }
       const page = await scenarioContext.newPage();
+      recordedPage = page;
       page.on('dialog', (d) => {
         void d.dismiss().catch(() => {});
       });
@@ -741,6 +779,43 @@ export async function runFunctionalExecutor(
           // Ignore already closed scenario context.
         }
       }
+      if (captureHarEnabled && fs.existsSync(harAbsPath)) {
+        try {
+          const st = fs.lstatSync(harAbsPath);
+          if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= 10 * 1024 * 1024) {
+            const rawHar = fs.readFileSync(harAbsPath, 'utf8');
+            const parsed = JSON.parse(rawHar) as Record<string, unknown>;
+            const scrubbed = scrubHarObject(parsed, redactor);
+            fs.writeFileSync(harAbsPath, JSON.stringify(scrubbed), 'utf8');
+            registerHarArtifact(harRelPath);
+            emitWorkerProgressLog(redactor, 'har', `Saved scrubbed Network HAR ${harRelPath}`);
+          }
+        } catch {
+          // Best-effort HAR archival; delete unredacted file on scrub failure.
+          try {
+            fs.unlinkSync(harAbsPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (captureVideoEnabled && recordedPage) {
+        try {
+          const vid = recordedPage.video();
+          if (vid) {
+            const finalVideoAbs = path.join(outDir, videoRelPath);
+            ensureDirNoSymlink(path.dirname(finalVideoAbs));
+            await vid.saveAs(finalVideoAbs);
+            const st = fs.lstatSync(finalVideoAbs);
+            if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
+              registerVideoArtifact(videoRelPath);
+              emitWorkerProgressLog(redactor, 'video', `Saved Playwright video ${videoRelPath}`);
+            }
+          }
+        } catch {
+          // Best-effort video archival.
+        }
+      }
     }
 
     if (terminalReason !== 'done') {
@@ -752,6 +827,77 @@ export async function runFunctionalExecutor(
     payload: buildPayload(),
     state,
   };
+}
+
+const SENSITIVE_HAR_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|set-cookie2|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
+
+/** Scrubs sensitive headers, cookies, query strings, and URLs in a Playwright HAR JSON document. */
+export function scrubHarObject(har: Record<string, unknown>, redactor: SecretRedactor): Record<string, unknown> {
+  const log = (har.log && typeof har.log === 'object' ? har.log : {}) as Record<string, unknown>;
+  const entries = Array.isArray(log.entries) ? log.entries : [];
+  const cleanEntries = entries.map((rawEntry) => {
+    const entry = (rawEntry && typeof rawEntry === 'object' ? { ...(rawEntry as Record<string, unknown>) } : {}) as Record<string, unknown>;
+    for (const side of ['request', 'response']) {
+      const part = entry[side];
+      if (!part || typeof part !== 'object') continue;
+      const cleanPart = { ...(part as Record<string, unknown>) };
+      if (typeof cleanPart.url === 'string') {
+        cleanPart.url = redactor.redact(cleanPart.url, 1024);
+      }
+      if (typeof cleanPart.redirectURL === 'string') {
+        cleanPart.redirectURL = redactor.redact(cleanPart.redirectURL, 1024);
+      }
+      if (typeof cleanPart.headersText === 'string') {
+        cleanPart.headersText = redactor.redact(cleanPart.headersText, 2048);
+      }
+      if (Array.isArray(cleanPart.headers)) {
+        cleanPart.headers = cleanPart.headers.map((h) => {
+          if (!h || typeof h !== 'object') return h;
+          const hdr = h as { name?: string; value?: string };
+          if (typeof hdr.name === 'string' && SENSITIVE_HAR_HEADER_RE.test(hdr.name)) {
+            return { ...hdr, value: '[REDACTED]' };
+          }
+          return { ...hdr, value: typeof hdr.value === 'string' ? redactor.redact(hdr.value, 512) : '' };
+        });
+      }
+      if (Array.isArray(cleanPart.cookies)) {
+        cleanPart.cookies = cleanPart.cookies.map((c) => {
+          if (!c || typeof c !== 'object') return c;
+          return { ...(c as Record<string, unknown>), value: '[REDACTED]' };
+        });
+      }
+      if (Array.isArray(cleanPart.queryString)) {
+        cleanPart.queryString = cleanPart.queryString.map((q) => {
+          if (!q || typeof q !== 'object') return q;
+          const qp = q as { name?: string; value?: string };
+          const sensitive = typeof qp.name === 'string' && /(pass|secret|token|key|auth|session|otp|csrf|sig)/i.test(qp.name);
+          return { ...qp, value: sensitive ? '[REDACTED]' : (typeof qp.value === 'string' ? redactor.redact(qp.value, 256) : '') };
+        });
+      }
+      if (cleanPart.postData && typeof cleanPart.postData === 'object') {
+        delete cleanPart.postData;
+      }
+      if (cleanPart.content && typeof cleanPart.content === 'object') {
+        const c = { ...(cleanPart.content as Record<string, unknown>) };
+        delete c.text;
+        cleanPart.content = c;
+      }
+      entry[side] = cleanPart;
+    }
+    return entry;
+  });
+  const out = { ...har, log: { ...log, entries: cleanEntries } };
+  // Also scrub any page URLs / titles that may carry redirected query secrets.
+  if (Array.isArray((out.log as Record<string, unknown>).pages)) {
+    (out.log as Record<string, unknown>).pages = ((out.log as Record<string, unknown>).pages as Array<Record<string, unknown>>).map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const cp = { ...p };
+      if (typeof cp.title === 'string') cp.title = redactor.redact(cp.title, 256);
+      if (typeof cp.id === 'string') cp.id = redactor.redact(cp.id, 256);
+      return cp;
+    });
+  }
+  return out;
 }
 
 async function executeSingleStep(ctx: {

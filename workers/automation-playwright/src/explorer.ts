@@ -29,8 +29,20 @@ import {
   type InventoryManifest,
 } from './discovery-inventory';
 import type { HeartbeatWriter, LiveFrameWriter } from './ipc';
-import type { SecretRedactor } from './redactor';
+import {
+  cleanupAuthSession,
+  detectAuthSurface,
+  isSessionExpiredByClock,
+  performNormalAuthentication,
+  resolveAuthDiscoveryConfig,
+  resolveDiscoveryCredentials,
+  type AuthAttemptResult,
+  type AuthDiscoveryOutcomeStatus,
+  type AuthSessionState,
+} from './auth-discovery';
+import { SecretRedactor } from './redactor';
 import type {
+  AuthSecretBundle,
   ExplorationObservation,
   ExplorationResultItem,
   FailureClassification,
@@ -52,6 +64,7 @@ export interface ExploreEngineDeps {
   heartbeat: HeartbeatWriter;
   frameWriter: LiveFrameWriter;
   redactor: SecretRedactor;
+  authBundle?: AuthSecretBundle;
   isAborted: () => boolean;
   onStateReady?: (state: ExploreEngineState) => void;
 }
@@ -610,6 +623,44 @@ export async function runComprehensiveDiscoveryEngine(
   let rootFailureClass: FailureClassification | null = null;
   let rootErrorDetail: string | null = null;
 
+  // E6-T02c opt-in authenticated discovery configuration (anonymous discovery untouched when disabled).
+  const authCfg = resolveAuthDiscoveryConfig(params);
+  let effectiveRedactor = redactor;
+  let authPostAllowed = false;
+  let authPostAllowedPath = '';
+  const setSingleAuthPostAllowed = (allowed: boolean, allowedPathPrefix?: string): void => {
+    authPostAllowed = allowed;
+    authPostAllowedPath = allowed && allowedPathPrefix ? allowedPathPrefix : '';
+  };
+  let authStatus: AuthDiscoveryOutcomeStatus | null = null;
+  let authBarrierCode: string | null = null;
+  let qaAssistanceRequired = false;
+  let qaAssistanceReason: string | null = null;
+  let authenticatedPagesVisited = 0;
+  let authSession: AuthSessionState = {
+    active: false,
+    authContext: authContext,
+    mode: 'none',
+    loginUrlRedacted: null,
+    startedAtMs: 0,
+    expiresAtMs: 0,
+    cookiesCount: 0,
+    expiredDuringCrawl: false,
+    logoutPerformed: false,
+    cookiesCleared: false,
+  };
+  let currentAuthContext = authContext;
+
+  if (authCfg.enabled) {
+    const resolvedForRedact = resolveDiscoveryCredentials(deps.authBundle, authCfg);
+    if (resolvedForRedact.ok) {
+      effectiveRedactor = new SecretRedactor([
+        ...redactor.getSecrets(),
+        resolvedForRedact.cred.password,
+      ]);
+    }
+  }
+
   // Block outbound WebSocket connections during read-only discovery (defense in depth).
   if (typeof (session.context as unknown as { routeWebSocket?: unknown }).routeWebSocket === 'function') {
     await (session.context as unknown as {
@@ -621,12 +672,29 @@ export async function runComprehensiveDiscoveryEngine(
   }
 
   // Enforce strict same-origin, in-scope, read-only HTTP routing in Chromium.
+  // During explicit E6-T02c login/register submission ONLY, a single same-origin POST to authPostAllowedPath is allowed.
   await session.context.route('**/*', async (route, request) => {
     const reqUrl = request.url();
     const method = request.method().toUpperCase();
     const isMainNav = request.isNavigationRequest() && request.frame() === session.page.mainFrame();
 
     if (method !== 'GET' && method !== 'HEAD') {
+      let allowThisAuthPost = false;
+      if (authCfg.enabled && authPostAllowed && method === 'POST' && authPostAllowedPath) {
+        try {
+          const parsedReq = new URL(reqUrl);
+          if (parsedReq.origin === authorizedOrigin && parsedReq.pathname === authPostAllowedPath) {
+            allowThisAuthPost = true;
+            authPostAllowed = false; // strictly single-shot
+          }
+        } catch {
+          allowThisAuthPost = false;
+        }
+      }
+      if (allowThisAuthPost) {
+        await route.continue();
+        return;
+      }
       unsafeMethodBlockedCount++;
       await route.abort(isMainNav ? 'accessdenied' : 'blockedbyclient');
       return;
@@ -695,7 +763,7 @@ export async function runComprehensiveDiscoveryEngine(
         parent_component: el.parentLandmark,
         frame_path: el.framePath,
         shadow_host_chain: el.shadowHostChain,
-        auth_context: authContext,
+        auth_context: currentAuthContext,
         associated_journey: '',
         is_visible: el.isVisible,
         is_enabled: el.isEnabled,
@@ -721,7 +789,78 @@ export async function runComprehensiveDiscoveryEngine(
     return expandables;
   };
 
-  while (queue.length > 0) {
+  let authFatalStop = false;
+  try {
+    // E6-T02c: perform explicit authenticated session establishment before crawling protected pages.
+    if (authCfg.enabled) {
+      const credRes = resolveDiscoveryCredentials(deps.authBundle, authCfg);
+      if (!credRes.ok) {
+        authStatus = 'AUTHENTICATED_BLOCKED';
+        authBarrierCode = credRes.barrierCode;
+        qaAssistanceRequired = true;
+        qaAssistanceReason = credRes.reason;
+        rootBlockedReason = credRes.reason;
+        duplicateAnchorWarnings.push(`auth_barrier=${credRes.barrierCode}: ${credRes.reason}`);
+        authFatalStop = true;
+      } else {
+        const authAttempt: AuthAttemptResult = await performNormalAuthentication({
+          page: session.page,
+          context: session.context,
+          authorizedOrigin,
+          cfg: authCfg,
+          cred: credRes.cred,
+          redactor: effectiveRedactor,
+          setSingleAuthPostAllowed,
+          timeoutMs: budget.pageNavTimeoutMs,
+        });
+        authSession = authAttempt.session;
+        authStatus = authAttempt.status;
+        authBarrierCode = authAttempt.barrierCode;
+        qaAssistanceRequired = authAttempt.qaAssistanceRequired;
+        qaAssistanceReason = authAttempt.qaAssistanceReason;
+        if (!authAttempt.success) {
+          if (authAttempt.status === 'AUTHENTICATED_BLOCKED') {
+            rootBlockedReason = authAttempt.detail;
+          } else {
+            rootFailureClass = 'assertion_failure';
+            rootErrorDetail = authAttempt.detail;
+          }
+          duplicateAnchorWarnings.push(`auth_${authAttempt.status.toLowerCase()}: ${authAttempt.detail}`);
+          authFatalStop = true;
+        } else {
+          currentAuthContext = authSession.authContext;
+          const postLoginParsed = canonicalizeDiscoveryURL(session.page.url(), spec.target.url);
+          if (postLoginParsed && postLoginParsed.isHttp) {
+            const sc = classifyScopeForURL(postLoginParsed.canonicalUrl, authorizedOrigin, spec.scope, spec.target.url);
+            if (sc.scopeStatus === 'IN_SCOPE' && !queuedUrls.has(postLoginParsed.canonicalUrl)) {
+              queuedUrls.add(postLoginParsed.canonicalUrl);
+              queue.unshift({ url: postLoginParsed.canonicalUrl, depth: 0 });
+            }
+          }
+          for (const pp of authCfg.protectedCheckPaths) {
+            const candParsed = canonicalizeDiscoveryURL(`${authorizedOrigin}${pp}`, spec.target.url);
+            if (!candParsed || !candParsed.isHttp) continue;
+            const sc = classifyScopeForURL(candParsed.canonicalUrl, authorizedOrigin, spec.scope, spec.target.url);
+            if (sc.scopeStatus === 'IN_SCOPE' && !queuedUrls.has(candParsed.canonicalUrl)) {
+              queuedUrls.add(candParsed.canonicalUrl);
+              queue.push({ url: candParsed.canonicalUrl, depth: 1 });
+            }
+          }
+        }
+      }
+    }
+
+  while (!authFatalStop && queue.length > 0) {
+    if (authCfg.enabled && authSession.active && isSessionExpiredByClock(authSession)) {
+      authSession.expiredDuringCrawl = true;
+      authStatus = 'AUTHENTICATED_PARTIAL';
+      authBarrierCode = 'SESSION_EXPIRED';
+      qaAssistanceRequired = true;
+      qaAssistanceReason = 'Authenticated session TTL elapsed during discovery';
+      duplicateAnchorWarnings.push('auth_session_expired: TTL elapsed during authenticated discovery');
+      tracker.markPartial('EXPLORATION_TIMEOUT', 'authenticated session TTL expired during discovery');
+      break;
+    }
     if (isAborted()) {
       tracker.markPartial('WORKER_INTERRUPTED', 'exploration aborted by cancellation signal');
       break;
@@ -749,9 +888,9 @@ export async function runComprehensiveDiscoveryEngine(
       crossOriginBlockedCount++;
       pages.push({
         canonical_url: current.url,
-        raw_url_redacted: redactor.redact(current.url, 4096),
-        state_hash: computePageStateHash({ canonicalUrl: current.url, authContext }),
-        auth_context: authContext,
+        raw_url_redacted: effectiveRedactor.redact(current.url, 4096),
+        state_hash: computePageStateHash({ canonicalUrl: current.url, authContext: currentAuthContext }),
+        auth_context: currentAuthContext,
         page_title: '',
         http_status: null,
         inspection_status: 'SKIPPED_OUT_OF_SCOPE',
@@ -783,9 +922,9 @@ export async function runComprehensiveDiscoveryEngine(
       }
       pages.push({
         canonical_url: current.url,
-        raw_url_redacted: redactor.redact(current.url, 4096),
-        state_hash: computePageStateHash({ canonicalUrl: current.url, authContext }),
-        auth_context: authContext,
+        raw_url_redacted: effectiveRedactor.redact(current.url, 4096),
+        state_hash: computePageStateHash({ canonicalUrl: current.url, authContext: currentAuthContext }),
+        auth_context: currentAuthContext,
         page_title: '',
         http_status: null,
         inspection_status: 'INACCESSIBLE',
@@ -795,9 +934,12 @@ export async function runComprehensiveDiscoveryEngine(
         discovery_status: 'ACTIVE',
         is_partial: false,
         partial_reason_code: null,
-        partial_reason_detail: redactor.redact(msg, 500),
+        partial_reason_detail: effectiveRedactor.redact(msg, 500),
       });
       tracker.pagesVisited++;
+    if (authCfg.enabled && authSession.active) {
+      authenticatedPagesVisited++;
+    }
       continue;
     }
 
@@ -805,14 +947,38 @@ export async function runComprehensiveDiscoveryEngine(
     const landedRaw = session.page.url();
     const landedParsed = canonicalizeDiscoveryURL(landedRaw, current.url);
     const canonicalLanded = landedParsed && landedParsed.isHttp ? landedParsed.canonicalUrl : current.url;
+
+    // E6-T02c: detect mid-crawl session expiry or barrier redirect when authenticated.
+    if (authCfg.enabled && authSession.active) {
+      const surface = await detectAuthSurface(session.page, session.context, current.url, landedRaw, httpStatus);
+      if (surface.isProtectedRedirect || surface.barrierCode === 'SESSION_EXPIRED' || httpStatus === 401) {
+        authSession.expiredDuringCrawl = true;
+        authStatus = 'AUTHENTICATED_PARTIAL';
+        authBarrierCode = 'SESSION_EXPIRED';
+        qaAssistanceRequired = true;
+        qaAssistanceReason = 'Authenticated session expired and redirected to login during discovery';
+        duplicateAnchorWarnings.push(`auth_session_expired url=${effectiveRedactor.redact(current.url, 180)}`);
+        tracker.markPartial('WORKER_INTERRUPTED', 'authenticated session expired during discovery');
+        break;
+      }
+      if (surface.barrierCode === 'CAPTCHA_BARRIER' || surface.barrierCode === 'OTP_BARRIER' || surface.barrierCode === 'MFA_BARRIER') {
+        authBarrierCode = surface.barrierCode;
+        authStatus = 'AUTHENTICATED_PARTIAL';
+        qaAssistanceRequired = true;
+        qaAssistanceReason = surface.barrierDetail;
+        duplicateAnchorWarnings.push(`auth_barrier=${surface.barrierCode} url=${effectiveRedactor.redact(landedRaw, 180)}`);
+      } else if (httpStatus === 403) {
+        duplicateAnchorWarnings.push(`auth_access_denied url=${effectiveRedactor.redact(landedRaw, 180)}`);
+      }
+    }
     const landedScope = classifyScopeForURL(canonicalLanded, authorizedOrigin, spec.scope, spec.target.url);
     if (landedScope.scopeStatus !== 'IN_SCOPE') {
       crossOriginBlockedCount++;
       pages.push({
         canonical_url: canonicalLanded,
-        raw_url_redacted: redactor.redact(landedRaw, 4096),
-        state_hash: computePageStateHash({ canonicalUrl: canonicalLanded, authContext }),
-        auth_context: authContext,
+        raw_url_redacted: effectiveRedactor.redact(landedRaw, 4096),
+        state_hash: computePageStateHash({ canonicalUrl: canonicalLanded, authContext: currentAuthContext }),
+        auth_context: currentAuthContext,
         page_title: '',
         http_status: httpStatus,
         inspection_status: 'SKIPPED_OUT_OF_SCOPE',
@@ -825,12 +991,18 @@ export async function runComprehensiveDiscoveryEngine(
         partial_reason_detail: null,
       });
       tracker.pagesVisited++;
+    if (authCfg.enabled && authSession.active) {
+      authenticatedPagesVisited++;
+    }
       continue;
     }
 
     tracker.pagesVisited++;
+    if (authCfg.enabled && authSession.active) {
+      authenticatedPagesVisited++;
+    }
     try {
-      await captureMaskedLiveFrame(session.page, redactor, frameWriter);
+      await captureMaskedLiveFrame(session.page, effectiveRedactor, frameWriter);
     } catch {
       // best-effort live preview
     }
@@ -843,7 +1015,7 @@ export async function runComprehensiveDiscoveryEngine(
       maxElementsPerPage: budget.maxElementsPerPage,
       maxDomSnapshotBytes: budget.maxDomSnapshotBytes,
       maxAxTreeBytes: budget.maxAxTreeBytes,
-      redactor,
+      redactor: effectiveRedactor,
     });
 
     if (baseInspection.isPartial && baseInspection.partialReasonCode) {
@@ -855,7 +1027,7 @@ export async function runComprehensiveDiscoveryEngine(
 
     const baseStateHash = computePageStateHash({
       canonicalUrl: canonicalLanded,
-      authContext,
+      authContext: currentAuthContext,
       activeTabIds: baseInspection.activeTabIds,
       openDialogNames: baseInspection.openDialogNames,
       expandedAccordionIds: baseInspection.expandedAccordionIds,
@@ -865,9 +1037,9 @@ export async function runComprehensiveDiscoveryEngine(
       seenPageStateKeys.add(basePageStateKey);
       pages.push({
         canonical_url: canonicalLanded,
-        raw_url_redacted: redactor.redact(landedRaw, 4096),
+        raw_url_redacted: effectiveRedactor.redact(landedRaw, 4096),
         state_hash: baseStateHash,
-        auth_context: authContext,
+        auth_context: currentAuthContext,
         page_title: baseInspection.title,
         http_status: httpStatus,
         inspection_status: baseInspection.isPartial ? 'PARTIAL' : 'COMPLETED',
@@ -913,11 +1085,11 @@ export async function runComprehensiveDiscoveryEngine(
           maxElementsPerPage: budget.maxElementsPerPage,
           maxDomSnapshotBytes: budget.maxDomSnapshotBytes,
           maxAxTreeBytes: budget.maxAxTreeBytes,
-          redactor,
+          redactor: effectiveRedactor,
         });
         const newStateHash = computePageStateHash({
           canonicalUrl: canonicalLanded,
-          authContext,
+          authContext: currentAuthContext,
           activeTabIds: afterInsp.activeTabIds,
           openDialogNames: afterInsp.openDialogNames,
           expandedAccordionIds: afterInsp.expandedAccordionIds,
@@ -928,9 +1100,9 @@ export async function runComprehensiveDiscoveryEngine(
             seenPageStateKeys.add(newPageKey);
             pages.push({
               canonical_url: canonicalLanded,
-              raw_url_redacted: redactor.redact(landedRaw, 4096),
+              raw_url_redacted: effectiveRedactor.redact(landedRaw, 4096),
               state_hash: newStateHash,
-              auth_context: authContext,
+              auth_context: currentAuthContext,
               page_title: afterInsp.title,
               http_status: httpStatus,
               inspection_status: afterInsp.isPartial ? 'PARTIAL' : 'COMPLETED',
@@ -974,6 +1146,23 @@ export async function runComprehensiveDiscoveryEngine(
     }
   }
 
+  } finally {
+    if (authCfg.enabled) {
+      await cleanupAuthSession({
+        page: session.page,
+        context: session.context,
+        authorizedOrigin,
+        cfg: authCfg,
+        session: authSession,
+        setSingleAuthPostAllowed,
+      });
+    }
+  }
+
+  if (authCfg.enabled && authStatus === 'AUTHENTICATED_SUCCESS' && tracker.isPartial) {
+    authStatus = 'AUTHENTICATED_PARTIAL';
+  }
+
   const inventoryManifest = writeInventoryJSONLArtifact({
     outDir,
     executionId: spec.execution_id,
@@ -983,7 +1172,7 @@ export async function runComprehensiveDiscoveryEngine(
     inventoryGeneration: discoveryCtx?.inventory_generation,
     pages,
     elements,
-    redactor,
+    redactor: effectiveRedactor,
     maxRecordBytes: budget.maxJsonlRecordBytes,
     maxTotalBytes: budget.maxJsonlTotalBytes,
   });
@@ -991,28 +1180,28 @@ export async function runComprehensiveDiscoveryEngine(
   const budgetStats = tracker.snapshotStats();
   const itemStatus: ExplorationResultItem['status'] = rootFailureClass
     ? 'FAILED'
-    : rootBlockedReason && tracker.pagesVisited <= 1
+    : rootBlockedReason && (tracker.pagesVisited <= 1 || authStatus === 'AUTHENTICATED_BLOCKED')
       ? 'BLOCKED'
       : 'COMPLETED';
   const outcome: WorkerResultPayload['outcome'] = rootFailureClass
     ? 'Error'
     : itemStatus === 'BLOCKED'
-      ? 'Failed'
+      ? (spec.schema_version === '1.2' ? 'Blocked' : 'Failed')
       : 'Passed';
 
-  const summary = redactor.redact(
-    `Comprehensive discovery visited ${budgetStats.pages_visited} page(s), discovered ${budgetStats.elements_discovered} element(s) (${budgetStats.elements_out_of_scope} out-of-scope), performed ${budgetStats.ui_expansions_performed} safe UI expansion(s), partial=${tracker.isPartial}${tracker.partialReasonCode ? ` (${tracker.partialReasonCode})` : ''}.`,
+  const summary = effectiveRedactor.redact(
+    `Comprehensive discovery visited ${budgetStats.pages_visited} page(s), discovered ${budgetStats.elements_discovered} element(s) (${budgetStats.elements_out_of_scope} out-of-scope), performed ${budgetStats.ui_expansions_performed} safe UI expansion(s), partial=${tracker.isPartial}${tracker.partialReasonCode ? ` (${tracker.partialReasonCode})` : ''}${authStatus ? `, auth_status=${authStatus}` : ''}.`,
     3500,
   );
 
   const isV12 = spec.schema_version === '1.2';
-  const redactedWarnings = duplicateAnchorWarnings.slice(0, 500).map((w) => redactor.redact(w, 500));
+  const redactedWarnings = duplicateAnchorWarnings.slice(0, 500).map((w) => effectiveRedactor.redact(w, 500));
 
   const payload: WorkerResultPayload = {
     schema_version: isV12 ? '1.2' : '1.0',
     execution_id: spec.execution_id,
     outcome,
-    ...(isV12 ? { blocked_reason: rootBlockedReason ? redactor.redact(rootBlockedReason, 1000) : null } : {}),
+    ...(isV12 ? { blocked_reason: rootBlockedReason ? effectiveRedactor.redact(rootBlockedReason, 1000) : null } : {}),
     duration_ms: budgetStats.duration_ms,
     metrics: {
       pages_visited: budgetStats.pages_visited,
@@ -1028,6 +1217,21 @@ export async function runComprehensiveDiscoveryEngine(
       inventory_sha256: inventoryManifest.sha256_digest,
       inventory_size_bytes: inventoryManifest.size_bytes,
       inventory_offload_threshold: budget.inventoryOffloadThresholdElements,
+      ...(authCfg.enabled
+        ? {
+            auth_discovery_enabled: true,
+            auth_status: authStatus,
+            auth_barrier_code: authBarrierCode,
+            auth_context: currentAuthContext,
+            authenticated_pages_visited: authenticatedPagesVisited,
+            qa_assistance_required: qaAssistanceRequired,
+            qa_assistance_reason: qaAssistanceReason ? effectiveRedactor.redact(qaAssistanceReason, 500) : null,
+            session_expired_during_crawl: authSession.expiredDuringCrawl,
+            logout_performed: authSession.logoutPerformed,
+            cookies_cleared: authSession.cookiesCleared,
+            credentials_redacted: true,
+          }
+        : {}),
     },
     items: [
       {

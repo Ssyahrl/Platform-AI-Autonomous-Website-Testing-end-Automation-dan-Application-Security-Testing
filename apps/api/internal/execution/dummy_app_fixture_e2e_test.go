@@ -61,8 +61,8 @@ func startRealDummyWebAppContainer(t *testing.T, labIP string) string {
 }
 
 func TestE6T01DummyWebAppProxyMediatedFlowAndDirectBlockE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const labIP = "172.29.0.61"

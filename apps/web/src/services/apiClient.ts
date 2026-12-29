@@ -6,10 +6,13 @@ import type {
   Approval,
   ApprovalStatus,
   ApproveRequest,
+  AssociatedGitHubRepo,
+  AssociateGitHubRepoRequest,
   CreateAIModelConfigRequest,
   CreateAutomationPlanRequest,
   CreateDefectRequest,
   CreateFeatureRequest,
+  CreateGitHubConnectionRequest,
   CreateInvitationRequest,
   CreateInvitationResponse,
   CreateProjectRequest,
@@ -29,6 +32,13 @@ import type {
   ExecutionStepsResponse,
   ExplorationDetail,
   Feature,
+  FindingVerificationHistoryResponse,
+  FindingVerificationLatestResponse,
+  GitHubConnection,
+  GitHubContentResponse,
+  GitHubRepositoryListResponse,
+  GitHubRepositorySummary,
+  GitHubTreeResponse,
   GovernanceSettings,
   HealthzStatus,
   LoginRequest,
@@ -73,9 +83,169 @@ import type {
   UpdateTestCaseRequest,
   UpsertTestEmailProviderRequest,
   UserProfile,
+  UnifiedSecurityFindingsResponse,
+  VerifyIdentifiersRequest,
+  VerifyIdentifiersResponse,
 } from '../types/api';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
+
+export interface InventoryLinkItem {
+  id: string;
+  exploration_id: string;
+  test_case_id: string;
+  interactive_element_id: string;
+  link_role?: string;
+}
+
+export interface InventoryLinksResponse {
+  items: InventoryLinkItem[];
+  pagination?: {
+    page: number;
+    limit: number;
+    total_items: number;
+    total_pages: number;
+  };
+}
+
+export interface InventoryReceipt {
+  id: string;
+  project_id: string;
+  target_id: string;
+  exploration_id: string;
+  inventory_generation: number;
+  worker_raw_digest: string;
+  server_stored_redacted_digest: string;
+  evidence_id: string;
+  evidence_type: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256_digest: string;
+  accepted_at: string;
+}
+
+export interface AutonomousTurnItem {
+  seq: number;
+  project_id: string;
+  execution_job_id: string;
+  attempt_number: number;
+  session_id: string | null;
+  agent_name: string;
+  state: string;
+  termination_reason: string | null;
+  replay_blocked: boolean;
+  obs_seq: number | null;
+  obs_sha256: string | null;
+  observed_url_redacted: string;
+  turn_state_hash: string | null;
+  cmd_seq: number | null;
+  cmd_action: string | null;
+  cmd_target_redacted: string;
+  cmd_is_mutating: boolean;
+  reasoning_step: number;
+  replan_count: number;
+  repeat_state_count: number;
+  llm_attempts: number;
+  tool_retry_count: number;
+  retry_of_seq: number | null;
+  thought_summary_redacted: string;
+  verification_status: string | null;
+  provider_used: string | null;
+  model_used: string | null;
+  tokens_in: number;
+  tokens_out: number;
+  observed_at: string | null;
+  cmd_issued_at: string | null;
+  completed_at: string | null;
+}
+
+export interface AutonomousTurnDetail extends AutonomousTurnItem {
+  ai_decision: Record<string, unknown>;
+  replan: Record<string, unknown>;
+  verification: Record<string, unknown>;
+}
+
+export interface AutonomousTurnsSummary {
+  total_turns: number;
+  replay_blocked_count: number;
+  total_tokens_in: number;
+  total_tokens_out: number;
+  max_replan_count: number;
+  by_state: Record<string, number>;
+}
+
+export interface PaginatedAutonomousTurns {
+  execution_job_id: string;
+  attempt_number: number;
+  items: AutonomousTurnItem[];
+  summary: AutonomousTurnsSummary;
+  pagination: {
+    page: number;
+    limit: number;
+    total_items: number;
+    total_pages: number;
+  };
+}
+
+export interface AutonomousTurnRecoverySnapshot {
+  execution_job_id: string;
+  attempt_number: number;
+  last_obs_seq: number;
+  last_cmd_seq: number;
+  incomplete_turns_found: number;
+  orphan_commands_found: number[];
+  invalid_obs_files: string[];
+  valid_unacked_obs_seqs: number[];
+  replay_blocked_seqs: number[];
+  ledger_rebuilt_from_db: boolean;
+  divergence_detected: boolean;
+  transitioned_failed: boolean;
+  termination_reason: string | null;
+}
+
+export interface DeterministicValidatorDescriptor {
+  validator_id: string;
+  category: string;
+  requires_private_lab: boolean;
+  non_destructive_only: boolean;
+  implementation_status: string;
+  description: string;
+}
+
+export interface DeterministicValidatorOutput {
+  validator_id: string;
+  implementation_status: string;
+  outcome: string;
+  validation_status: 'VALIDATED' | 'NOT_VALIDATED' | 'INCONCLUSIVE' | 'NEEDS_MANUAL_REVIEW' | 'ERROR';
+  expected_behavior: string;
+  actual_behavior: string;
+  evidence: string[];
+  false_positive_notes?: string;
+  requires_human_review: boolean;
+  evidence_sha256: string;
+}
+
+export interface SourceAuditCodeContextRef {
+  file: string;
+  line: number;
+  symbol: string;
+  kind: string;
+}
+
+export interface SourceAuditCodeContext {
+  language: string;
+  enclosing_function?: string;
+  imports?: string[];
+  call_sites?: SourceAuditCodeContextRef[];
+  sources?: SourceAuditCodeContextRef[];
+  sinks?: SourceAuditCodeContextRef[];
+  sanitizers?: SourceAuditCodeContextRef[];
+  context_window_redacted?: string;
+  related_files?: string[];
+  context_complete: boolean;
+  missing_reason?: string;
+}
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -677,10 +847,256 @@ export const sentriqApiClient = {
     requestJSON<{ items: SecurityFinding[] }>(`/projects/${projectId}/security-findings`),
   listSourceAuditFindings: (projectId: string) =>
     requestJSON<{ items: SourceAuditFinding[] }>(`/projects/${projectId}/source-audit-findings`),
+  listUnifiedSecurityFindings: (
+    projectId: string,
+    params?: {
+      severity?: string;
+      tool?: string;
+      category?: string;
+      verification_status?: string;
+      status?: string;
+      execution_result_id?: string;
+      search?: string;
+      sort_by?: 'created_at' | 'severity' | 'tool' | 'status' | 'title' | 'verification_status';
+      sort_dir?: 'ASC' | 'DESC';
+      page?: number;
+      limit?: number;
+    },
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.severity) q.set('severity', params.severity);
+    if (params?.tool) q.set('tool', params.tool);
+    if (params?.category) q.set('category', params.category);
+    if (params?.verification_status) q.set('verification_status', params.verification_status);
+    if (params?.status) q.set('status', params.status);
+    if (params?.execution_result_id) q.set('execution_result_id', params.execution_result_id);
+    if (params?.search) q.set('search', params.search);
+    if (params?.sort_by) q.set('sort_by', params.sort_by);
+    if (params?.sort_dir) q.set('sort_dir', params.sort_dir);
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return requestJSON<UnifiedSecurityFindingsResponse>(
+      `/projects/${encodeURIComponent(projectId)}/unified-security-findings${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getFindingVerification: (sourceTable: 'security_findings' | 'source_audit_findings', findingId: string) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    return requestJSON<FindingVerificationLatestResponse & { deterministic_validation?: DeterministicValidatorOutput }>(
+      `/${base}/${encodeURIComponent(findingId)}/verification`,
+    );
+  },
+  listFindingVerificationHistory: (
+    sourceTable: 'security_findings' | 'source_audit_findings',
+    findingId: string,
+    limit = 50,
+  ) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    return requestJSON<FindingVerificationHistoryResponse>(
+      `/${base}/${encodeURIComponent(findingId)}/verification/history?limit=${encodeURIComponent(String(limit))}`,
+    );
+  },
+  verifyFindingIdentifiers: (
+    sourceTable: 'security_findings' | 'source_audit_findings',
+    findingId: string,
+    body?: VerifyIdentifiersRequest,
+    idempotencyKey?: string,
+  ) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
+    return requestJSON<VerifyIdentifiersResponse>(`/${base}/${encodeURIComponent(findingId)}/verify-identifiers`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body ?? {}),
+    });
+  },
+  createSecurityPlan: (
+    projectId: string,
+    payload: { target_id: string; title: string; scan_mode: 'passive' | 'active'; tools: string[]; parameters?: Record<string, unknown> },
+  ) =>
+    requestJSON<TestPlanDetail>(`/projects/${encodeURIComponent(projectId)}/security/plans`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createSourceAuditPlan: (
+    projectId: string,
+    payload: {
+      target_id: string;
+      title: string;
+      parameters: {
+        analyzers: Array<'gitleaks' | 'semgrep' | 'ai_audit_hybrid'>;
+        commit_sha?: string;
+        audit_profile?: 'quick' | 'standard' | 'deep';
+      };
+    },
+  ) =>
+    requestJSON<TestPlanDetail>(`/projects/${encodeURIComponent(projectId)}/source-audit/plans`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   listReports: (projectId: string) => requestJSON<{ items: Report[] }>(`/projects/${projectId}/reports`),
+  createReport: (projectId: string, payload: { title: string; included_execution_ids?: string[] }) =>
+    requestJSON<Report>(`/projects/${encodeURIComponent(projectId)}/reports`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getReport: (reportId: string) => requestJSON<Report>(`/reports/${reportId}`),
+  getExplorationInventory: (explorationId: string) =>
+    requestJSON<Record<string, unknown>>(`/explorations/${encodeURIComponent(explorationId)}/inventory`),
+  listInventoryPages: (explorationId: string, params?: { page?: number; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return requestJSON<{ items: Array<Record<string, unknown>>; pagination?: Record<string, number> }>(
+      `/explorations/${encodeURIComponent(explorationId)}/inventory/pages${qs ? `?${qs}` : ''}`,
+    );
+  },
+  listInventoryElements: (explorationId: string, params?: { page?: number; limit?: number; disposition_status?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    if (params?.disposition_status) q.set('disposition_status', params.disposition_status);
+    const qs = q.toString();
+    return requestJSON<{ items: Array<Record<string, unknown>>; pagination?: Record<string, number> }>(
+      `/explorations/${encodeURIComponent(explorationId)}/inventory/elements${qs ? `?${qs}` : ''}`,
+    );
+  },
+  listInventoryLinks: (explorationId: string, params?: { page?: number; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return requestJSON<InventoryLinksResponse>(
+      `/explorations/${encodeURIComponent(explorationId)}/inventory/links${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getInventoryReceipt: (explorationId: string) =>
+    requestJSON<InventoryReceipt>(`/explorations/${encodeURIComponent(explorationId)}/inventory/receipt`),
+  listExecutionTurns: (executionId: string, params?: { page?: number; limit?: number; after_seq?: number; state?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.limit) q.set('limit', String(params.limit));
+    if (params?.after_seq !== undefined) q.set('after_seq', String(params.after_seq));
+    if (params?.state) q.set('state', params.state);
+    const qs = q.toString();
+    return requestJSON<PaginatedAutonomousTurns>(
+      `/executions/${encodeURIComponent(executionId)}/turns${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getExecutionTurnRecovery: (executionId: string) =>
+    requestJSON<AutonomousTurnRecoverySnapshot>(`/executions/${encodeURIComponent(executionId)}/turns/recovery`),
+  getExecutionTurn: (executionId: string, seq: number) =>
+    requestJSON<AutonomousTurnDetail>(`/executions/${encodeURIComponent(executionId)}/turns/${seq}`),
+  listDeterministicValidators: () =>
+    requestJSON<{ validators: DeterministicValidatorDescriptor[] }>('/security/validators'),
+  linkEvidenceToFinding: (
+    evidenceId: string,
+    payload: { related_finding_type: 'defect' | 'security_finding' | 'source_audit_finding'; related_finding_id: string },
+  ) =>
+    requestJSON<EvidenceItem>(`/evidence/${encodeURIComponent(evidenceId)}/link`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  generateExplorationTestCases: (
+    explorationId: string,
+    payload?: { objective?: string; preferred_privacy?: 'standard' | 'local_only'; max_test_cases?: number },
+  ) =>
+    requestJSON<Record<string, unknown>>(`/explorations/${encodeURIComponent(explorationId)}/generate-test-cases`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  triageSecurityFinding: (findingId: string, payload?: { model_config_id?: string; confidential?: boolean }) =>
+    requestJSON<Record<string, unknown>>(`/security-findings/${encodeURIComponent(findingId)}/triage`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  reviewSourceAuditFinding: (findingId: string, payload?: { model_config_id?: string; confidential?: boolean }) =>
+    requestJSON<Record<string, unknown>>(`/source-audit-findings/${encodeURIComponent(findingId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+  validateFindingEvidence: (
+    sourceTable: 'security_findings' | 'source_audit_findings',
+    findingId: string,
+    payload: Record<string, unknown>,
+    idempotencyKey?: string,
+  ) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    return requestJSON<Record<string, unknown>>(`/${base}/${encodeURIComponent(findingId)}/validate-evidence`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmFinding: (
+    sourceTable: 'security_findings' | 'source_audit_findings',
+    findingId: string,
+    payload: { demonstrated_impact: string; evidence_refs?: string[] },
+  ) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    return requestJSON<Record<string, unknown>>(`/${base}/${encodeURIComponent(findingId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  overrideFindingStatus: (
+    sourceTable: 'security_findings' | 'source_audit_findings',
+    findingId: string,
+    payload: { target_status: string; demonstrated_impact?: string; evidence_refs?: string[] },
+  ) => {
+    const base = sourceTable === 'source_audit_findings' ? 'source-audit-findings' : 'security-findings';
+    return requestJSON<Record<string, unknown>>(`/${base}/${encodeURIComponent(findingId)}/status-override`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  runMultiToolSecurity: (
+    projectId: string,
+    targets: Array<{ tool: 'zap' | 'nuclei'; approval_id: string; idempotency_key?: string }>,
+  ) =>
+    requestJSON<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}/security/multi-tool-run`, {
+      method: 'POST',
+      body: JSON.stringify({ targets }),
+    }),
   listAISessions: () => requestJSON<{ items: AISession[] }>('/ai/sessions'),
+  createAISession: (payload: {
+    project_id?: string | null;
+    session_purpose: 'assistant_chat' | 'test_planning' | 'result_analysis' | 'source_audit' | 'report_generation';
+    title: string;
+    privacy_mode?: 'standard' | 'local_only';
+  }) =>
+    requestJSON<AISession>('/ai/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getAISession: (sessionId: string) => requestJSON<AISessionDetail>(`/ai/sessions/${sessionId}`),
+  sendAIMessage: (sessionId: string, payload: { content: string; agent_hint?: string }) =>
+    requestJSON<{ session_id: string; user_message: Record<string, unknown>; assistant_message: Record<string, unknown>; routing_info: Record<string, unknown> }>(
+      `/ai/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  generateAIPlan: (
+    projectId: string,
+    payload: { target_id: string; module: 'exploration' | 'automation' | 'security' | 'source_audit'; objective: string; preferred_privacy?: 'standard' | 'local_only' },
+  ) =>
+    requestJSON<Record<string, unknown>>(`/projects/${encodeURIComponent(projectId)}/ai/generate-plan`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  analyzeExecutionAI: (executionId: string, payload?: { focus?: string }) =>
+    requestJSON<Record<string, unknown>>(`/executions/${encodeURIComponent(executionId)}/ai/analyze`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
   listAIModels: () => requestJSON<{ items: AIModelConfig[] }>('/settings/ai-models'),
   createAIModel: (payload: CreateAIModelConfigRequest) =>
     requestJSON<AIModelConfig>('/settings/ai-models', {
@@ -701,4 +1117,63 @@ export const sentriqApiClient = {
       method: 'POST',
     }),
   getGovernanceSettings: () => requestJSON<GovernanceSettings>('/settings/governance'),
+  updateGovernanceSettings: (payload: GovernanceSettings) =>
+    requestJSON<GovernanceSettings>('/settings/governance', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listGitHubConnections: () => requestJSON<{ items: GitHubConnection[] }>('/integrations/github/connections'),
+  createGitHubConnection: (payload: CreateGitHubConnectionRequest) =>
+    requestJSON<GitHubConnection>('/integrations/github/connections', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  validateGitHubConnection: (connectionId: string) =>
+    requestJSON<GitHubConnection>(`/integrations/github/connections/${encodeURIComponent(connectionId)}/validate`, {
+      method: 'POST',
+    }),
+  disconnectGitHubConnection: (connectionId: string, mode: 'disconnected' | 'revoked' = 'revoked') =>
+    requestJSON<GitHubConnection>(`/integrations/github/connections/${encodeURIComponent(connectionId)}/disconnect`, {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+  listGitHubRepositories: (
+    connectionId: string,
+    params?: { page?: number; per_page?: number; visibility?: 'all' | 'public' | 'private'; search?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.per_page) qs.set('per_page', String(params.per_page));
+    if (params?.visibility) qs.set('visibility', params.visibility);
+    if (params?.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJSON<GitHubRepositoryListResponse>(
+      `/integrations/github/connections/${encodeURIComponent(connectionId)}/repositories${suffix}`,
+    );
+  },
+  listProjectGitHubRepositories: (projectId: string) =>
+    requestJSON<{ items: AssociatedGitHubRepo[] }>(`/projects/${encodeURIComponent(projectId)}/github/repositories`),
+  associateGitHubRepository: (projectId: string, payload: AssociateGitHubRepoRequest) =>
+    requestJSON<AssociatedGitHubRepo>(`/projects/${encodeURIComponent(projectId)}/github/repositories/associate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getProjectTargetGitHubMetadata: (projectId: string, targetId: string) =>
+    requestJSON<{ repository: GitHubRepositorySummary; rate_limit?: Record<string, unknown> }>(
+      `/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}/github/metadata`,
+    ),
+  getProjectTargetGitHubTree: (projectId: string, targetId: string, ref?: string) => {
+    const qs = new URLSearchParams({ recursive: 'true', max_entries: '200' });
+    if (ref) qs.set('ref', ref);
+    return requestJSON<GitHubTreeResponse>(
+      `/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}/github/tree?${qs.toString()}`,
+    );
+  },
+  getProjectTargetGitHubContent: (projectId: string, targetId: string, path: string, ref?: string) => {
+    const qs = new URLSearchParams({ path });
+    if (ref) qs.set('ref', ref);
+    return requestJSON<GitHubContentResponse>(
+      `/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}/github/contents?${qs.toString()}`,
+    );
+  },
 };

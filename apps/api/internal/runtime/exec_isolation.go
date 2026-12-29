@@ -95,12 +95,19 @@ func (r *DockerRuntime) CreateIsolatedExecNetwork(ctx context.Context, execution
 	if err != nil {
 		return ExecNetwork{}, err
 	}
+	netLabels, err := BuildNetworkLabels(executionID, attemptNumber, r.ownerDBScope, r.ownerInstanceID)
+	if err != nil {
+		return ExecNetwork{}, fmt.Errorf("%w: %v", ErrSecurityPolicyViolation, err)
+	}
 
 	execNetworkAlloc.Lock()
 	defer execNetworkAlloc.Unlock()
 
-	// Reuse if already created idempotently for this exact execution attempt.
+	// Reuse only if already created with matching ownership scope and isolated internal bridge invariants.
 	if existing, inspectErr := r.cli.NetworkInspect(ctx, netName, network.InspectOptions{}); inspectErr == nil {
+		if err := ValidateOwnedNetworkLabelsForScope(existing.Labels, r.ownerDBScope); err != nil {
+			return ExecNetwork{}, fmt.Errorf("%w: existing network %q belongs to another scope or lacks ownership labels", ErrContainerNotOwned, netName)
+		}
 		if !existing.Internal || !strings.EqualFold(existing.Driver, "bridge") || len(existing.IPAM.Config) == 0 {
 			return ExecNetwork{}, fmt.Errorf("%w: existing network %q is not an isolated internal bridge", ErrSecurityPolicyViolation, netName)
 		}
@@ -150,11 +157,7 @@ func (r *DockerRuntime) CreateIsolatedExecNetwork(ctx context.Context, execution
 					Gateway: gateway,
 				}},
 			},
-			Labels: map[string]string{
-				LabelManaged:       "true",
-				LabelExecutionID:   strings.ToLower(strings.TrimSpace(executionID)),
-				LabelAttemptNumber: strconv.Itoa(attemptNumber),
-			},
+			Labels: netLabels,
 		})
 		if createErr != nil {
 			lastCreateErr = createErr
@@ -189,6 +192,9 @@ func (r *DockerRuntime) RemoveIsolatedExecNetwork(ctx context.Context, networkNa
 	if !IsAllowedExecNetworkName(trimmed) {
 		return fmt.Errorf("%w: refusing to remove non-ephemeral network %q", ErrSecurityPolicyViolation, networkName)
 	}
+	if r.ownerDBScope == "" {
+		return fmt.Errorf("%w: runtime owner db_scope is not configured", ErrContainerNotOwned)
+	}
 	netResp, err := r.cli.NetworkInspect(ctx, trimmed, network.InspectOptions{})
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -196,8 +202,8 @@ func (r *DockerRuntime) RemoveIsolatedExecNetwork(ctx context.Context, networkNa
 		}
 		return fmt.Errorf("%w: inspect network %q: %v", ErrRuntimeUnavailable, trimmed, err)
 	}
-	if netResp.Labels[LabelManaged] != "true" {
-		return fmt.Errorf("%w: network %q is not owned by SENTRIQ", ErrContainerNotOwned, trimmed)
+	if err := ValidateOwnedNetworkLabelsForScope(netResp.Labels, r.ownerDBScope); err != nil {
+		return fmt.Errorf("%w: network %q is not owned by this SENTRIQ scope", ErrContainerNotOwned, trimmed)
 	}
 	if err := r.cli.NetworkRemove(ctx, trimmed); err != nil && !errdefs.IsNotFound(err) {
 		return fmt.Errorf("%w: remove isolated network %q: %v", ErrRuntimeUnavailable, trimmed, err)
@@ -210,6 +216,14 @@ func (r *DockerRuntime) RemoveIsolatedExecNetwork(ctx context.Context, networkNa
 func (r *DockerRuntime) LaunchExecProxyContainer(ctx context.Context, spec ProxyContainerSpec) (ContainerHandle, error) {
 	if r.cli == nil {
 		return ContainerHandle{}, ErrRuntimeUnavailable
+	}
+	ownerScope, ownerInst, err := r.resolveCreateOwnership(spec.DBScope, spec.InstanceID)
+	if err != nil {
+		return ContainerHandle{}, err
+	}
+	proxyLabels, err := BuildProxyLabels(spec.ExecutionID, spec.AttemptNumber, ownerScope, ownerInst)
+	if err != nil {
+		return ContainerHandle{}, err
 	}
 	imgRef, err := ValidateProxyContainerSpec(spec)
 	if err != nil {
@@ -272,14 +286,7 @@ func (r *DockerRuntime) LaunchExecProxyContainer(ctx context.Context, spec Proxy
 		WorkingDir:  "/",
 		User:        userSpec,
 		StopTimeout: &stopSecs,
-		Labels: map[string]string{
-			LabelManaged:       LabelManagedValue,
-			LabelComponent:     LabelComponentEgressProxy,
-			LabelExecutionID:   execID,
-			LabelWorkerID:      "egress-proxy",
-			LabelAttemptNumber: strconv.Itoa(spec.AttemptNumber),
-			LabelWorkerType:    LabelComponentEgressProxy,
-		},
+		Labels:      proxyLabels,
 	}
 	hostCfg := &container.HostConfig{
 		Privileged:     false,
@@ -347,55 +354,81 @@ func (r *DockerRuntime) LaunchExecProxyContainer(ctx context.Context, spec Proxy
 	}, nil
 }
 
-// ListManagedContainers lists all containers (running and stopped) carrying SENTRIQ ownership labels.
+// ListManagedContainers lists only containers (running and stopped) matching this runtime's
+// opaque database ownership scope. Containers missing valid ownership labels or belonging to
+// another database scope are strictly excluded (fail-closed).
 func (r *DockerRuntime) ListManagedContainers(ctx context.Context) ([]ManagedContainerInfo, error) {
 	if r.cli == nil {
 		return nil, ErrRuntimeUnavailable
 	}
+	ownerScope, err := ValidateDBScope(r.ownerDBScope)
+	if err != nil {
+		return nil, ErrContainerNotOwned
+	}
 	items, err := r.cli.ContainerList(ctx, container.ListOptions{
-		All:     true,
-		Filters: filters.NewArgs(filters.Arg("label", LabelManaged+"=true")),
+		All: true,
+		Filters: filters.NewArgs(
+			filters.Arg("label", LabelManaged+"="+LabelManagedValue),
+			filters.Arg("label", LabelDBScope+"="+ownerScope),
+		),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: list managed containers: %v", ErrRuntimeUnavailable, err)
 	}
 	out := make([]ManagedContainerInfo, 0, len(items))
 	for _, item := range items {
+		// Defense-in-depth: re-verify all ownership invariants in Go before returning.
+		if err := ValidateOwnedLabelsForScope(item.Labels, ownerScope); err != nil {
+			continue
+		}
 		name := ""
 		if len(item.Names) > 0 {
 			name = strings.TrimPrefix(item.Names[0], "/")
 		}
-		comp := item.Labels[LabelComponent]
-		if comp == "" {
-			comp = LabelComponentWorker
-		}
+		attempt, _ := strconv.Atoi(strings.TrimSpace(item.Labels[LabelAttemptNumber]))
 		out = append(out, ManagedContainerInfo{
-			ID:          item.ID,
-			Name:        name,
-			ExecutionID: item.Labels[LabelExecutionID],
-			Component:   comp,
-			Running:     strings.EqualFold(item.State, "running"),
+			ID:            item.ID,
+			Name:          name,
+			ExecutionID:   item.Labels[LabelExecutionID],
+			Component:     item.Labels[LabelComponent],
+			AttemptNumber: attempt,
+			DBScope:       strings.ToLower(strings.TrimSpace(item.Labels[LabelDBScope])),
+			InstanceID:    strings.TrimSpace(item.Labels[LabelInstanceID]),
+			Labels:        copyStringMap(item.Labels),
+			Running:       strings.EqualFold(item.State, "running"),
 		})
 	}
 	return out, nil
 }
 
-// ListExecNetworks lists all active SENTRIQ-owned ephemeral sentriq-exec-* bridge networks.
+// ListExecNetworks lists only active ephemeral sentriq-exec-* bridge networks matching this runtime's
+// opaque database ownership scope. Legacy or foreign networks are strictly excluded (fail-closed).
 func (r *DockerRuntime) ListExecNetworks(ctx context.Context) ([]string, error) {
 	if r.cli == nil {
 		return nil, ErrRuntimeUnavailable
 	}
+	ownerScope, err := ValidateDBScope(r.ownerDBScope)
+	if err != nil {
+		return nil, ErrContainerNotOwned
+	}
 	nets, err := r.cli.NetworkList(ctx, network.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("label", LabelManaged+"=true")),
+		Filters: filters.NewArgs(
+			filters.Arg("label", LabelManaged+"="+LabelManagedValue),
+			filters.Arg("label", LabelDBScope+"="+ownerScope),
+		),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: list isolated exec networks: %v", ErrRuntimeUnavailable, err)
 	}
 	out := make([]string, 0, len(nets))
 	for _, n := range nets {
-		if IsAllowedExecNetworkName(n.Name) {
-			out = append(out, n.Name)
+		if !IsAllowedExecNetworkName(n.Name) {
+			continue
 		}
+		if err := ValidateOwnedNetworkLabelsForScope(n.Labels, ownerScope); err != nil {
+			continue
+		}
+		out = append(out, n.Name)
 	}
 	return out, nil
 }

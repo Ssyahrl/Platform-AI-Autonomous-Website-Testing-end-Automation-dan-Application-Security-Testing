@@ -130,6 +130,11 @@ func (f *fakeDockerAPI) ContainerLogs(context.Context, string, container.LogsOpt
 func (f *fakeDockerAPI) HTTPClient() *http.Client { return http.DefaultClient }
 func (f *fakeDockerAPI) Close() error             { return nil }
 
+const (
+	regTestDBScope    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	regTestInstanceID = "mgr-reg-1"
+)
+
 func baseHardenedSpec(img string, netMode string) ContainerSpec {
 	return ContainerSpec{
 		Name:       "sentriq-reg-test",
@@ -141,6 +146,8 @@ func baseHardenedSpec(img string, netMode string) ContainerSpec {
 			WorkerID:      "reg-worker-1",
 			AttemptNumber: 1,
 			WorkerType:    "playwright",
+			DBScope:       regTestDBScope,
+			InstanceID:    regTestInstanceID,
 		},
 		Security:  DefaultSecurityConfig(netMode),
 		Resources: DefaultResourcePolicy(),
@@ -167,7 +174,7 @@ func TestRegressionNetworkIsolationEnforcement(t *testing.T) {
 			},
 			images: validImages,
 		}
-		rt, err := newDockerRuntimeWithClient(fake, "sentriq-lab-targets", ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, err := newDockerRuntimeWithClient(fake, "sentriq-lab-targets", ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		if err != nil {
 			t.Fatalf("newDockerRuntimeWithClient: %v", err)
 		}
@@ -181,7 +188,7 @@ func TestRegressionNetworkIsolationEnforcement(t *testing.T) {
 			networks: map[string]network.Inspect{},
 			images:   validImages,
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		if _, err := rt.CreateContainer(ctx, baseHardenedSpec(imgRef, DefaultWorkerInternalNetwork)); !errors.Is(err, ErrSecurityPolicyViolation) {
 			t.Fatalf("expected ErrSecurityPolicyViolation for missing network, got %v", err)
 		}
@@ -194,7 +201,7 @@ func TestRegressionNetworkIsolationEnforcement(t *testing.T) {
 			},
 			images: validImages,
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		h, err := rt.CreateContainer(ctx, baseHardenedSpec(imgRef, DefaultWorkerInternalNetwork))
 		if err != nil {
 			t.Fatalf("expected internal network to succeed, got %v", err)
@@ -212,7 +219,7 @@ func TestRegressionNetworkIsolationEnforcement(t *testing.T) {
 			networks: map[string]network.Inspect{},
 			images:   validImages,
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		sp := baseHardenedSpec(imgRef, NetworkNone)
 		sp.Labels.WorkerType = "pdf_renderer"
 		if _, err := rt.CreateContainer(ctx, sp); err != nil {
@@ -244,7 +251,7 @@ func TestRegressionImageDigestVerification(t *testing.T) {
 				},
 			},
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		_, err := rt.CreateContainer(ctx, baseHardenedSpec("docker.io/library/alpine:3.21@sha256:"+configHex, DefaultWorkerInternalNetwork))
 		if !errors.Is(err, ErrImageDigestMismatch) {
 			t.Fatalf("expected ErrImageDigestMismatch when config ID masquerades as manifest digest, got %v", err)
@@ -265,7 +272,7 @@ func TestRegressionImageDigestVerification(t *testing.T) {
 				},
 			},
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		_, err := rt.CreateContainer(ctx, baseHardenedSpec("sentriq/worker-base:0.1.0@sha256:"+configHex, DefaultWorkerInternalNetwork))
 		if !errors.Is(err, ErrImageDigestMismatch) {
 			t.Fatalf("expected ErrImageDigestMismatch when RepoDigests is empty, got %v", err)
@@ -282,7 +289,7 @@ func TestRegressionImageDigestVerification(t *testing.T) {
 				},
 			},
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		_, err := rt.CreateContainer(ctx, baseHardenedSpec("docker.io/library/alpine:3.21@sha256:"+manifestHex, DefaultWorkerInternalNetwork))
 		if !errors.Is(err, ErrImageDigestMismatch) {
 			t.Fatalf("expected ErrImageDigestMismatch on RepoDigests repository mismatch, got %v", err)
@@ -309,11 +316,13 @@ func TestRegressionImageDigestVerification(t *testing.T) {
 						LabelWorkerID:      "reg-worker-1",
 						LabelAttemptNumber: "1",
 						LabelWorkerType:    "playwright",
+						LabelDBScope:       regTestDBScope,
+						LabelInstanceID:    regTestInstanceID,
 					},
 				},
 			},
 		}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		_, err := rt.CreateContainer(ctx, baseHardenedSpec("docker.io/library/alpine:3.21@sha256:"+manifestHex, DefaultWorkerInternalNetwork))
 		if err != nil {
 			t.Fatalf("expected normalized Docker Hub match to succeed, got %v", err)
@@ -346,12 +355,14 @@ func TestRegressionImageDigestVerification(t *testing.T) {
 						LabelWorkerID:      "reg-worker-1",
 						LabelAttemptNumber: "1",
 						LabelWorkerType:    "playwright",
+						LabelDBScope:       regTestDBScope,
+						LabelInstanceID:    regTestInstanceID,
 					},
 				},
 			},
 		}
 		fake.createResp = container.CreateResponse{ID: "ctr-tampered"}
-		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{})
+		rt, _ := newDockerRuntimeWithClient(fake, DefaultWorkerInternalNetwork, ServerMaxResourcePolicy(), DaemonSecurityStatus{}, WithOwnershipScope(regTestDBScope, regTestInstanceID))
 		_, err := rt.CreateContainer(ctx, baseHardenedSpec("docker.io/library/alpine:3.21@sha256:"+manifestHex, DefaultWorkerInternalNetwork))
 		if !errors.Is(err, ErrImageDigestMismatch) {
 			t.Fatalf("expected ErrImageDigestMismatch on post-create mismatch, got %v", err)

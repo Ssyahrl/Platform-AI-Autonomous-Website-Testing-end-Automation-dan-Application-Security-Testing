@@ -46,12 +46,15 @@ const (
 	defaultExecPollInterval    = 1 * time.Second
 	defaultEgressExternalCIDR  = "172.30.0.0/24"
 
-	defaultPinnedEgressProxyImage = "sentriq/egress-proxy@sha256:acf2b8e4232df41c90efadbf413b232466addeb195b34186611ab318b2503a1d"
-	defaultPinnedPlaywrightImage  = "sentriq/automation-playwright:0.1.0@sha256:b8751cb62e8cecf3a2fe61ef49823915553768a3451152b70ebe522e6ff96392"
-	defaultPinnedZAPImage         = "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
-	defaultPinnedNucleiImage      = "docker.io/projectdiscovery/nuclei:v3.11.1@sha256:582d5546902e67052097cb2d07296c642d50a1afc5e44623cb038845df9a32eb"
-	defaultPinnedSourceAuditImage = "docker.io/semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
+	defaultPinnedEgressProxyImage = "sentriq/egress-proxy:0.1.0@sha256:5d3c639f429d5960191732d1a1e7d3cffe344d5391198d813cb24e4276dd4e8a"
+	defaultPinnedPlaywrightImage  = "sentriq/automation-playwright:0.1.0@sha256:eb7dd740504c003e4cc9d4a21329447a6746f9347bc6200c5b4439f52277550d"
+	defaultPinnedZAPImage         = "sentriq/security-zap:0.1.0@sha256:99d41be94710f497ef3ce2a37b3ded5d0af3b533ff5e821accb37d708c0c7c44"
+	defaultPinnedZAPActiveImage   = "sentriq/security-zap-active:0.1.0@sha256:a2b83bb65e38c7cdc1fffa1d08644e8950923b30377d7c670d2eff5cbd6b3227"
+	defaultPinnedNucleiImage      = "sentriq/security-nuclei:0.1.0@sha256:3b0f814ddf2fbc25db74866f9d2815e1867a39852f16228f0b2839cd0818a055"
+	defaultPinnedSourceAuditImage = "sentriq/source-audit:0.1.0@sha256:07ec235952b7b7daea68cb6a08a1912ee82baf5cdd231f86fbf30eccea30e95b"
 	defaultPinnedWorkerBaseImage  = "sentriq/worker-base:0.1.0@sha256:e04d72451aaa8ab7e064cb418d6411cf13a38c9104921bd7dc7cee868aa9aae7"
+	defaultPinnedPDFRendererImage = "sentriq/pdf-renderer:0.1.0@sha256:b5ad828d2da909c9d2c436cdc2b1902bb4e72175148400c79861290346a4f7d8"
+	defaultPinnedExploitationImage = "sentriq/exploitation-worker:0.1.0@sha256:3068810c26a8690218e65aca1f41d0d44cfc7d74f1a88811a7a41cf9176e3d36"
 )
 
 var defaultDevAllowedOrigins = []string{
@@ -83,6 +86,9 @@ type Config struct {
 	WorkerInternalSubnetCIDR  string
 	OllamaBaseURL             string
 	LocalAIAllowedEndpoints   []string
+	AIVerifyTimeout           time.Duration
+	AIVerifyLocalTimeout      time.Duration
+	AIVerifyMaxRetries        int
 	SecretStagingDir          string
 	AllowNonTmpfsSecrets      bool
 	ApprovalSweepInterval     time.Duration
@@ -120,9 +126,11 @@ type Config struct {
 	EgressExternalSubnetCIDR  string
 	WorkerPlaywrightImage     string
 	WorkerZAPImage            string
+	WorkerZAPActiveImage      string
 	WorkerNucleiImage         string
 	WorkerSourceAuditImage    string
 	WorkerPDFRendererImage    string
+	WorkerExploitationImage   string
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -167,6 +175,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		WorkerLogMaxFiles:         runtime.DefaultLogMaxFiles,
 		ExecutionWorkDir:          filepath.Join(os.TempDir(), defaultExecWorkSubdir),
 		ExecutionPollInterval:     defaultExecPollInterval,
+		AIVerifyTimeout:           15 * time.Second,
+		AIVerifyLocalTimeout:      45 * time.Second,
+		AIVerifyMaxRetries:        1,
 		ExecutionHeavyConcurrency: execution.DefaultHeavyConcurrency,
 		ExecutionLightConcurrency: execution.DefaultLightConcurrency,
 		EgressProxyImage:          defaultPinnedEgressProxyImage,
@@ -175,9 +186,11 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		EgressExternalSubnetCIDR:  defaultEgressExternalCIDR,
 		WorkerPlaywrightImage:     defaultPinnedPlaywrightImage,
 		WorkerZAPImage:            defaultPinnedZAPImage,
+		WorkerZAPActiveImage:      defaultPinnedZAPActiveImage,
 		WorkerNucleiImage:         defaultPinnedNucleiImage,
 		WorkerSourceAuditImage:    defaultPinnedSourceAuditImage,
-		WorkerPDFRendererImage:    defaultPinnedWorkerBaseImage,
+		WorkerPDFRendererImage:    defaultPinnedPDFRendererImage,
+		WorkerExploitationImage:   defaultPinnedExploitationImage,
 	}
 
 	if env := strings.TrimSpace(getenv("SENTRIQ_ENV")); env != "" {
@@ -362,6 +375,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid SENTRIQ_EXECUTION_MANAGER_ENABLED %q: %w", rawExecMgr, err)
 		}
 		cfg.ExecutionManagerEnabled = v
+	} else if strings.EqualFold(cfg.Env, "development") {
+		// Standard local development enables the Execution Manager by default so queued jobs
+		// do not stall silently; test and production remain explicit opt-in.
+		cfg.ExecutionManagerEnabled = true
 	}
 	if execWorkDir := strings.TrimSpace(getenv("SENTRIQ_EXECUTION_WORK_DIR")); execWorkDir != "" {
 		cfg.ExecutionWorkDir = execWorkDir
@@ -401,6 +418,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if img := strings.TrimSpace(getenv("SENTRIQ_WORKER_ZAP_IMAGE")); img != "" {
 		cfg.WorkerZAPImage = img
 	}
+	if img := strings.TrimSpace(getenv("SENTRIQ_WORKER_ZAP_ACTIVE_IMAGE")); img != "" {
+		cfg.WorkerZAPActiveImage = img
+	}
 	if img := strings.TrimSpace(getenv("SENTRIQ_WORKER_NUCLEI_IMAGE")); img != "" {
 		cfg.WorkerNucleiImage = img
 	}
@@ -409,6 +429,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if img := strings.TrimSpace(getenv("SENTRIQ_WORKER_PDF_RENDERER_IMAGE")); img != "" {
 		cfg.WorkerPDFRendererImage = img
+	}
+	if img := strings.TrimSpace(getenv("SENTRIQ_WORKER_EXPLOITATION_IMAGE")); img != "" {
+		cfg.WorkerExploitationImage = img
 	}
 
 	if lvl := strings.TrimSpace(getenv("SENTRIQ_LOG_LEVEL")); lvl != "" {
@@ -443,6 +466,19 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if cfg.OllamaBaseURL != "" {
 		cfg.LocalAIAllowedEndpoints = append(cfg.LocalAIAllowedEndpoints, cfg.OllamaBaseURL)
+	}
+	if cfg.AIVerifyTimeout, err = parseDurationEnv(getenv, "SENTRIQ_AI_VERIFY_TIMEOUT", cfg.AIVerifyTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.AIVerifyLocalTimeout, err = parseDurationEnv(getenv, "SENTRIQ_AI_VERIFY_LOCAL_TIMEOUT", cfg.AIVerifyLocalTimeout); err != nil {
+		return Config{}, err
+	}
+	if rawRetries := strings.TrimSpace(getenv("SENTRIQ_AI_VERIFY_MAX_RETRIES")); rawRetries != "" {
+		n, pErr := strconv.Atoi(rawRetries)
+		if pErr != nil {
+			return Config{}, fmt.Errorf("invalid SENTRIQ_AI_VERIFY_MAX_RETRIES %q: %w", rawRetries, pErr)
+		}
+		cfg.AIVerifyMaxRetries = n
 	}
 
 	cfg.CookieSecure = cfg.Env == "production"
@@ -591,6 +627,15 @@ func (c Config) Validate() error {
 	if c.EvidenceOrphanGrace <= 0 {
 		return fmt.Errorf("SENTRIQ_EVIDENCE_ORPHAN_GRACE (%s) must be greater than 0", c.EvidenceOrphanGrace)
 	}
+	if c.AIVerifyTimeout < time.Second || c.AIVerifyTimeout > 120*time.Second {
+		return fmt.Errorf("SENTRIQ_AI_VERIFY_TIMEOUT (%s) must be between 1s and 120s", c.AIVerifyTimeout)
+	}
+	if c.AIVerifyLocalTimeout < time.Second || c.AIVerifyLocalTimeout > 120*time.Second {
+		return fmt.Errorf("SENTRIQ_AI_VERIFY_LOCAL_TIMEOUT (%s) must be between 1s and 120s", c.AIVerifyLocalTimeout)
+	}
+	if c.AIVerifyMaxRetries < 0 || c.AIVerifyMaxRetries > 2 {
+		return fmt.Errorf("SENTRIQ_AI_VERIFY_MAX_RETRIES (%d) must be between 0 and 2", c.AIVerifyMaxRetries)
+	}
 	if err := c.validateRuntimeConfig(); err != nil {
 		return err
 	}
@@ -637,9 +682,11 @@ func (c Config) validateRuntimeConfig() error {
 		"SENTRIQ_EGRESS_PROXY_IMAGE":        c.EgressProxyImage,
 		"SENTRIQ_WORKER_PLAYWRIGHT_IMAGE":   c.WorkerPlaywrightImage,
 		"SENTRIQ_WORKER_ZAP_IMAGE":          c.WorkerZAPImage,
+		"SENTRIQ_WORKER_ZAP_ACTIVE_IMAGE":   c.WorkerZAPActiveImage,
 		"SENTRIQ_WORKER_NUCLEI_IMAGE":       c.WorkerNucleiImage,
 		"SENTRIQ_WORKER_SOURCE_AUDIT_IMAGE": c.WorkerSourceAuditImage,
 		"SENTRIQ_WORKER_PDF_RENDERER_IMAGE": c.WorkerPDFRendererImage,
+		"SENTRIQ_WORKER_EXPLOITATION_IMAGE": c.WorkerExploitationImage,
 	} {
 		if _, err := runtime.ParsePinnedImage(img); err != nil {
 			return fmt.Errorf("invalid pinned %s (%q): %w", name, img, err)

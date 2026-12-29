@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { matchScopePathPattern } from './crawl-controls';
+import { classifyTurnActionMutation, type ElementRiskMetadata } from './mutation-policy';
 import { resolveAndValidateFunctionalURL } from './step-resolver';
 import type {
   AuthSecretBundle,
@@ -332,6 +333,7 @@ export function validateTurnCommand(
   spec: JobSpec,
   expectedCmdSeq: number,
   counters?: CommandRevalidationCounters,
+  elementRisk?: ElementRiskMetadata,
 ): TurnCommandPayload {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new TurnIPCError('ERR_IPC_INVALID_PAYLOAD', 'TurnCommand must be a JSON object');
@@ -376,12 +378,33 @@ export function validateTurnCommand(
     return cmd;
   }
 
-  if (action === 'authenticate' && (!cmd.value_ref || !String(cmd.value_ref).trim())) {
-    throw new TurnIPCError('ERR_IPC_INVALID_PAYLOAD', 'authenticate command requires symbolic value_ref');
-  }
-
   const env = spec.autonomous_envelope;
+  const combinedExcludes = [...(spec.scope.exclude_paths ?? []), ...(env?.exclude_paths ?? [])];
+  const assessment = classifyTurnActionMutation(action, {
+    target: cmd.target,
+    targetUrl: cmd.target_url,
+    method: cmd.method,
+    value: cmd.value,
+    valueRef: cmd.value_ref,
+    accountId: cmd.account_id,
+    authorizedAccountIds: env?.authorized_account_ids,
+    excludePaths: combinedExcludes,
+    elementRisk,
+  });
+  if (assessment.errorCode) {
+    throw new TurnIPCError(assessment.errorCode, assessment.errorMessage || 'TurnCommand rejected by mutation policy');
+  }
+  // Never trust caller/LLM-supplied cmd.is_mutating — always overwrite with independently derived value!
+  const derivedMutating = assessment.isMutating;
+  const sanitizedCmd: TurnCommandPayload = { ...cmd, is_mutating: derivedMutating };
+
   if (env) {
+    if (cmd.account_id && cmd.account_id.trim() !== '') {
+      const allowedAccounts = new Set(env.authorized_account_ids.map((id) => id.trim().toLowerCase()));
+      if (!allowedAccounts.has(cmd.account_id.trim().toLowerCase())) {
+        throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', `account_id "${cmd.account_id}" is not in autonomous_envelope.authorized_account_ids`);
+      }
+    }
     if (counters) {
       if (counters.currentPages > env.max_pages) {
         throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', `pages ${counters.currentPages} exceeds envelope.max_pages ${env.max_pages}`);
@@ -403,23 +426,22 @@ export function validateTurnCommand(
       }
     }
 
-    if (cmd.account_id && String(cmd.account_id).trim()) {
-      const normAcct = String(cmd.account_id).trim().toLowerCase();
-      if (!env.authorized_account_ids.some((id) => id.toLowerCase() === normAcct)) {
-        throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', `account_id "${normAcct}" outside authorized_account_ids`);
-      }
-    }
-
     const method = (cmd.method || (action === 'goto' ? 'GET' : '')).trim().toUpperCase();
     if (method) {
       if (!env.allowed_methods.some((m) => m.toUpperCase() === method)) {
         throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', `method "${method}" outside autonomous_envelope.allowed_methods`);
       }
-      if (env.mutation_policy === 'read_only' && (cmd.is_mutating || (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'))) {
-        throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', `mutating action/method "${method}" forbidden under read_only policy`);
+      if (env.mutation_policy === 'read_only' && (derivedMutating || (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'))) {
+        throw new TurnIPCError(
+          'ENVELOPE_EXPANSION_REQUIRES_APPROVAL',
+          `mutating action "${action}" (risk=${assessment.risk}, method="${method}") forbidden under read_only policy`,
+        );
       }
-    } else if (cmd.is_mutating && env.mutation_policy === 'read_only') {
-      throw new TurnIPCError('ENVELOPE_EXPANSION_REQUIRES_APPROVAL', 'mutating action forbidden under read_only policy');
+    } else if (derivedMutating && env.mutation_policy === 'read_only') {
+      throw new TurnIPCError(
+        'ENVELOPE_EXPANSION_REQUIRES_APPROVAL',
+        `mutating action "${action}" (risk=${assessment.risk}) forbidden under read_only policy`,
+      );
     }
   }
 
@@ -448,7 +470,7 @@ export function validateTurnCommand(
     }
   }
 
-  return cmd;
+  return sanitizedCmd;
 }
 
 export class TurnIPCClient {

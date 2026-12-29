@@ -266,8 +266,8 @@ func TestStagedTurnIPCCMDIssuedCrashRecoveryZeroReplayAndDBAuditIntegration(t *t
 }
 
 func TestStagedTurnIPCDockerBindMountIsolationRoundtripE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	_, blobStore, _, _ := setupIngestionService(t, h)
 	_ = blobStore
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

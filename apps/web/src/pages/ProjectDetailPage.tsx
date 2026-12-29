@@ -27,7 +27,6 @@ import {
   VerdictTag,
 } from '../components/StatusBadges';
 import { ApiClientError, sentriqApiClient } from '../services/apiClient';
-import { demoReports } from '../services/mockData';
 import type {
   CreateTargetRequest,
   ProjectTarget,
@@ -126,7 +125,6 @@ export function ProjectDetailPage() {
   const queryClient = useQueryClient();
 
   const activeTab = searchParams.get('tab') || 'overview';
-  const isLivePhase3Tab = activeTab === 'overview' || activeTab === 'targets';
 
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
@@ -247,11 +245,17 @@ export function ProjectDetailPage() {
     enabled: Boolean(projectId) && activeTab === 'findings',
   });
 
+  const reportsQuery = useQuery({
+    queryKey: ['project-reports', projectId],
+    queryFn: () => sentriqApiClient.listReports(projectId!),
+    enabled: Boolean(projectId) && activeTab === 'reports',
+  });
+
   const plans = plansQuery.data?.items ?? [];
   const executions = executionsQuery.data?.items ?? [];
   const secFindings = secFindingsQuery.data?.items ?? [];
   const srcFindings = srcFindingsQuery.data?.items ?? [];
-  const reports = demoReports.filter((r) => r.project_id === projectId);
+  const reports = reportsQuery.data?.items ?? [];
 
   const refreshPhase3Queries = async () => {
     await Promise.all([
@@ -693,7 +697,7 @@ export function ProjectDetailPage() {
     <AppShell
       pageTitle={project.name}
       pageSubtitle={project.description || 'Project QA & security testing workspace'}
-      showDemoBanner={!isLivePhase3Tab}
+      showDemoBanner={false}
       headerActions={
         <Space wrap>
           {project.status === 'active' && (

@@ -22,7 +22,7 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/target"
 )
 
-const e2eAutomationPlaywrightV12Image = "sentriq/automation-playwright:0.1.0@sha256:ab4626d5946e038de207a706c40b0f7969b70117de6d0a37a5323d1f7d7e3907"
+const e2eAutomationPlaywrightV12Image = "sentriq/automation-playwright:0.1.0@sha256:eb7dd740504c003e4cc9d4a21329447a6746f9347bc6200c5b4439f52277550d"
 
 func newV12DockerManager(t *testing.T, rt runtime.ExecIsolationRuntime, h *execHarness) *execution.Manager {
 	t.Helper()
@@ -77,8 +77,8 @@ func newV12DockerManager(t *testing.T, rt runtime.ExecIsolationRuntime, h *execH
 }
 
 func TestPlaywrightInventoryV12DockerE2E(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	setupIngestionService(t, h)
 
 	const labIP = "172.29.0.68"

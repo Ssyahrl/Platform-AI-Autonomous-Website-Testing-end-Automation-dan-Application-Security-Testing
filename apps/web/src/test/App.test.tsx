@@ -113,6 +113,19 @@ describe('SENTRIQ Authenticated Dashboard & Navigation', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/v1/reports/rep-001')) {
+        return new Response(
+          JSON.stringify({
+            id: 'rep-001',
+            project_id: 'proj-001',
+            title: 'Consolidated QA & Security Report — Cycle #12',
+            executive_summary: 'Live consolidated summary.',
+            included_execution_ids: ['exec-002'],
+            created_at: '2026-12-18T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.endsWith('/api/v1/settings/ai-models')) {
         return new Response(JSON.stringify({ items: [] }), {
           status: 200,
@@ -131,11 +144,11 @@ describe('SENTRIQ Authenticated Dashboard & Navigation', () => {
     resetApiClientInternalState();
   });
 
-  it('renders all 11 navigation menu items, authenticated user, and Demo Data label on Dashboard', async () => {
+  it('renders all 11 navigation menu items, authenticated user, and live mode without Demo Data banner on Dashboard', async () => {
     renderAt('/dashboard');
 
     expect(await screen.findByRole('heading', { name: 'Dashboard Overview' })).toBeInTheDocument();
-    expect(screen.getAllByText(/Demo Data/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Demo Data/i)).not.toBeInTheDocument();
     expect(screen.getByText('nadia.qa@sentriq.local')).toBeInTheDocument();
 
     const sidebar = within(screen.getByLabelText('Main Navigation'));
@@ -145,19 +158,31 @@ describe('SENTRIQ Authenticated Dashboard & Navigation', () => {
     expect(MAIN_NAV_ITEMS).toHaveLength(11);
   });
 
-  it('supports loading, empty, and error state toggles on Dashboard', async () => {
+  it('renders live empty and error states with working Refresh retry on Dashboard', async () => {
     renderAt('/dashboard');
 
     await screen.findByRole('heading', { name: 'Dashboard Overview' });
+    expect(await screen.findByText('No execution jobs recorded yet.')).toBeInTheDocument();
+    expect(screen.getByText('No audit log events recorded yet.')).toBeInTheDocument();
+    expect(screen.getByText('No projects created yet.')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Empty'));
-    expect(screen.getByText('No testing activity yet')).toBeInTheDocument();
+    const prevFetch = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const origImpl = prevFetch.getMockImplementation()!;
+    prevFetch.mockImplementationOnce(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return origImpl(input);
+      }
+      return new Response(
+        JSON.stringify({ error: { code: 'DB_ERROR', message: 'Dashboard API unavailable', request_id: 'req-d1' } }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/Dashboard API unavailable/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Error'));
-    expect(screen.getByText('Failed to load data')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText('Retry'));
-    expect(screen.getByText('Total Projects')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Total Projects')).toBeInTheDocument();
   });
 
   it('renders all 9 tabs on Project Detail and switches tabs cleanly', async () => {

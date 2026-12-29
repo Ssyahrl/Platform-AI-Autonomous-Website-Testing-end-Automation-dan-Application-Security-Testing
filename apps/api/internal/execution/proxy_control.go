@@ -45,8 +45,9 @@ type ProxyLeaseRegisterRequest struct {
 	AllowedHosts        []string           `json:"allowed_hosts"`
 	IncludePaths        []string           `json:"include_paths"`
 	ExcludePaths        []string           `json:"exclude_paths"`
-	AllowedMethods      []string           `json:"allowed_methods"`
-	AllowActiveScan     bool               `json:"allow_active_scan"`
+	AllowedMethods       []string           `json:"allowed_methods"`
+	AllowedAuthPostPaths []string           `json:"allowed_auth_post_paths,omitempty"`
+	AllowActiveScan      bool               `json:"allow_active_scan"`
 	MaxRequestsPerSec   int                `json:"max_requests_per_sec,omitempty"`
 	TTLSeconds          int                `json:"ttl_seconds,omitempty"`
 }
@@ -63,6 +64,58 @@ type ProxyContactNotification struct {
 // TargetContactMarker abstracts synchronous target_contacted=true DB persistence.
 type TargetContactMarker interface {
 	MarkTargetContacted(ctx context.Context, jobID string) (Job, error)
+}
+
+// deriveAllowedAuthPostPaths returns strictly bounded exact auth POST paths for E6-T02c
+// opt-in authenticated discovery leases while keeping JobSpec(1.2) allowed_methods read-only.
+func deriveAllowedAuthPostPaths(params map[string]any) []string {
+	if len(params) == 0 {
+		return nil
+	}
+	rawAuth, ok := params["auth_discovery"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	enabled, _ := rawAuth["enabled"].(bool)
+	if !enabled {
+		return nil
+	}
+	seen := make(map[string]struct{}, 3)
+	out := make([]string, 0, 3)
+	addPath := func(candidate, fallback string) {
+		p := strings.TrimSpace(candidate)
+		if p == "" {
+			p = fallback
+		}
+		if p == "" || p == "/" || !strings.HasPrefix(p, "/") || len(p) > 128 {
+			return
+		}
+		if strings.ContainsAny(p, "*?#\\ \t\r\n") || strings.Contains(p, "..") || strings.Contains(p, "//") {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	loginPath, _ := rawAuth["login_path"].(string)
+	addPath(loginPath, "/login")
+	if allowReg, _ := rawAuth["allow_dummy_registration"].(bool); allowReg {
+		regPath, _ := rawAuth["register_path"].(string)
+		addPath(regPath, "/register")
+	}
+	logoutOnFinish := true
+	if rawLogout, exists := rawAuth["logout_on_finish"]; exists {
+		if b, ok := rawLogout.(bool); ok {
+			logoutOnFinish = b
+		}
+	}
+	if logoutOnFinish {
+		logoutPath, _ := rawAuth["logout_path"].(string)
+		addPath(logoutPath, "/logout")
+	}
+	return out
 }
 
 // BuildProxyLeaseRequest constructs a proxy lease strictly from the Dual Gate #2 verified snapshot.
@@ -87,8 +140,9 @@ func BuildProxyLeaseRequest(verified VerifiedExecutionContext, proxyToken string
 		AllowedHosts:        append([]string(nil), snap.Scope.AllowedHosts...),
 		IncludePaths:        append([]string(nil), snap.Scope.IncludePaths...),
 		ExcludePaths:        append([]string(nil), snap.Scope.ExcludePaths...),
-		AllowedMethods:      append([]string(nil), snap.Scope.AllowedMethods...),
-		AllowActiveScan:     snap.Scope.AllowActiveScan,
+		AllowedMethods:       append([]string(nil), snap.Scope.AllowedMethods...),
+		AllowedAuthPostPaths: deriveAllowedAuthPostPaths(snap.Plan.Parameters),
+		AllowActiveScan:      snap.Scope.AllowActiveScan,
 		MaxRequestsPerSec:   snap.Scope.MaxRequestsPerSec,
 		TTLSeconds:          ttlSeconds,
 	}

@@ -433,8 +433,8 @@ func TestLiveStepTelemetryValidationAndCrossExecutionIsolation(t *testing.T) {
 }
 
 func TestLiveIPCAndLogsE2ERealDockerDummyWorker(t *testing.T) {
-	dockerRT := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	dockerRT := requireOrchestratorDockerSetupForDB(t, h.db)
 	svc, _, _, _ := setupIngestionService(t, h)
 	defer svc.Close()
 

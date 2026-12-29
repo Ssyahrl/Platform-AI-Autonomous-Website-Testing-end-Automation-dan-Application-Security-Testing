@@ -2,9 +2,12 @@ package execution
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sentriq/sentriq/apps/api/internal/approval"
@@ -13,6 +16,7 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/plan"
 	"github.com/sentriq/sentriq/apps/api/internal/planhash"
 	"github.com/sentriq/sentriq/apps/api/internal/project"
+	"github.com/sentriq/sentriq/apps/api/internal/secassessment"
 )
 
 // LookupExecutionOwnerID returns the owning project's user UUID for executionID.
@@ -173,6 +177,13 @@ func (s *Service) EnqueueFromApproval(
 		return Job{}, fmt.Errorf("%w: frozen test_cases_digest mismatch", approval.ErrPlanHashMismatch)
 	}
 
+	// Enforce unified E7-T04-4 security policy & internal/DB host blocking before consuming approval.
+	if pl.Module == ModuleSecurity {
+		if pErr := s.enforceSecurityEnqueuePolicy(txCtx, tx, actorID, appRec, pl.TargetID, pl.ScanMode, liveRes.PlanHash, snap); pErr != nil {
+			return Job{}, pErr
+		}
+	}
+
 	// Dual Gate #1: atomically verify Approved, 24h TTL, live plan hash, and consume single-use quota.
 	if _, err := s.approvalSvc.ConsumeForPrimaryExecutionTx(txCtx, tx, approval.ActorContext{
 		UserID:  actorID,
@@ -221,6 +232,83 @@ func (s *Service) EnqueueFromApproval(
 	sanitized := created.SanitizedForAPI()
 	s.broker.PublishStatus(sanitized, nil, "")
 	return sanitized, nil
+}
+
+func (s *Service) enforceSecurityEnqueuePolicy(
+	ctx context.Context,
+	tx *sql.Tx,
+	actorID string,
+	appRec ApprovalDispatchRecord,
+	targetID, scanMode, livePlanHash string,
+	snap planhash.PlanSnapshot,
+) error {
+	polSnap := snap
+	if strings.EqualFold(strings.TrimSpace(polSnap.Target.AuthorizationStatus), "declared_authorized") {
+		polSnap.Target.AuthorizationStatus = "verified"
+	}
+	if polSnap.Target.ID == "" {
+		polSnap.Target.ID = targetID
+	}
+	mode := secassessment.ModeSafeValidation
+	env := secassessment.EnvProduction
+	if polSnap.Target.IsPrivateLab {
+		env = secassessment.EnvIsolatedLab
+	}
+	if strings.EqualFold(strings.TrimSpace(scanMode), plan.ScanModeActive) {
+		mode = secassessment.ModeDeepExploitation
+	}
+	var expiresAt time.Time
+	if appRec.ExpiresAt != nil {
+		expiresAt = *appRec.ExpiresAt
+	}
+	polReq := secassessment.PolicyRequest{
+		Mode:                       mode,
+		Environment:                env,
+		PlanHash:                   livePlanHash,
+		ApprovalID:                 appRec.ID,
+		ApprovalExpiresAt:          expiresAt,
+		ApprovalStatus:             appRec.Status,
+		ApprovedPlanHash:           appRec.PlanHash,
+		ApprovedProjectID:          appRec.ProjectID,
+		ApprovedTargetID:           targetID,
+		ApprovedModule:             polSnap.Plan.Module,
+		ExecutionsUsed:             appRec.ExecutionsUsed,
+		MaxExecutions:              appRec.MaxExecutions,
+		Now:                        s.Now(),
+		Snapshot:                   polSnap,
+		CleanupRequired:            true,
+		EvidenceCollectionRequired: true,
+	}
+	auditSink := func(aCtx context.Context, entry auditlog.EntryInput) error {
+		if s.audit == nil {
+			return nil
+		}
+		if entry.EventType == "secassessment.policy_denied" || entry.EventType == "secassessment.policy_action_denied" {
+			// Persist denial audits in an independent tx so they survive enqueue rollback.
+			if s.db != nil {
+				dtx, bErr := s.db.BeginTx(aCtx, nil)
+				if bErr == nil {
+					if _, rErr := s.audit.RecordTx(aCtx, dtx, entry); rErr == nil {
+						_ = dtx.Commit()
+						return nil
+					}
+					_ = dtx.Rollback()
+				}
+			}
+			return nil
+		}
+		_, rErr := s.audit.RecordTx(aCtx, tx, entry)
+		return rErr
+	}
+	actorCopy := actorID
+	dec, err := secassessment.EvaluateAssessmentPolicyAudited(ctx, auditSink, &actorCopy, polReq)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrScopeViolation, err)
+	}
+	if err := secassessment.ValidateTargetActionAudited(ctx, auditSink, &actorCopy, dec, polReq, polSnap.Target.CanonicalURL, "GET"); err != nil {
+		return fmt.Errorf("%w: %v", ErrScopeViolation, err)
+	}
+	return nil
 }
 
 // RetryZeroContact creates attempt_number=2 ONLY when parent execution meets IsZeroContactRetryEligible
@@ -588,6 +676,10 @@ func normalizeRetryReason(raw string) (string, error) {
 	return trimmed, nil
 }
 
+// ErrMultiToolPlanRequiresOrchestrator indicates a security plan specifies multiple distinct tools
+// and cannot be executed as a single primary execution_job under single-worker approval governance.
+var ErrMultiToolPlanRequiresOrchestrator = errors.New("execution: multi-tool security plan requires MultiToolSecurityOrchestrator with per-tool approvals")
+
 func selectWorkerType(module string, tools []string) (string, error) {
 	switch module {
 	case ModuleExploration, ModuleAutomation:
@@ -595,15 +687,30 @@ func selectWorkerType(module string, tools []string) (string, error) {
 	case ModuleSourceAudit:
 		return WorkerSourceAudit, nil
 	case ModuleSecurity:
+		seen := make(map[string]struct{}, len(tools))
+		ordered := make([]string, 0, len(tools))
 		for _, t := range tools {
-			switch strings.ToLower(strings.TrimSpace(t)) {
-			case WorkerZAP:
-				return WorkerZAP, nil
-			case WorkerNuclei:
-				return WorkerNuclei, nil
+			norm := strings.ToLower(strings.TrimSpace(t))
+			if norm == "" {
+				continue
+			}
+			switch norm {
+			case WorkerZAP, WorkerNuclei:
+				if _, dup := seen[norm]; !dup {
+					seen[norm] = struct{}{}
+					ordered = append(ordered, norm)
+				}
+			default:
+				return "", fmt.Errorf("%w: unsupported security tool %q", ErrValidation, t)
 			}
 		}
-		return WorkerZAP, nil
+		if len(ordered) == 0 {
+			return WorkerZAP, nil
+		}
+		if len(ordered) > 1 {
+			return "", fmt.Errorf("%w: %w: tools=%v", ErrValidation, ErrMultiToolPlanRequiresOrchestrator, ordered)
+		}
+		return ordered[0], nil
 	default:
 		return "", fmt.Errorf("%w: unsupported module %q", ErrValidation, module)
 	}

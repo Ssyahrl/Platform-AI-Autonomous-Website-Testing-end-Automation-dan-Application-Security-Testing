@@ -171,9 +171,120 @@ func (r *Repository) GatherConsolidatedDataTx(
 	if stats.Evidence, err = queryEvidenceSummaryTx(ctx, tx, proj.ID, execIDs); err != nil {
 		return SummaryStats{}, err
 	}
+	stats.PageCoverage, stats.ElementCoverage = queryInventoryCoverageBestEffortTx(ctx, tx, proj.ID)
 
 	normalizeSummaryStats(&stats)
 	return stats, nil
+}
+
+func queryInventoryCoverageBestEffortTx(ctx context.Context, tx *sql.Tx, projectID string) (PageCoverageSummary, ElementCoverageSummary) {
+	pages := PageCoverageSummary{}
+	elems := ElementCoverageSummary{ByDisposition: map[string]int{}}
+
+	var hasPages, hasElems bool
+	_ = tx.QueryRowContext(ctx, `SELECT to_regclass('public.discovered_pages') IS NOT NULL`).Scan(&hasPages)
+	_ = tx.QueryRowContext(ctx, `SELECT to_regclass('public.interactive_elements') IS NOT NULL`).Scan(&hasElems)
+	if hasPages {
+		_ = tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*)::int,
+				COALESCE(COUNT(*) FILTER (WHERE scope_status = 'IN_SCOPE'), 0)::int,
+				COALESCE(COUNT(*) FILTER (WHERE scope_status = 'OUT_OF_SCOPE'), 0)::int
+			FROM discovered_pages
+			WHERE project_id = $1::uuid`, projectID,
+		).Scan(&pages.TotalPages, &pages.InScopePages, &pages.OutOfScopePages)
+	}
+	if hasElems {
+		_ = tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*)::int,
+				COALESCE(COUNT(*) FILTER (WHERE discovery_status = 'ACTIVE' AND scope_status = 'IN_SCOPE'), 0)::int,
+				COALESCE(COUNT(*) FILTER (WHERE scope_status = 'OUT_OF_SCOPE'), 0)::int,
+				COALESCE(COUNT(*) FILTER (WHERE discovery_status = 'ACTIVE' AND scope_status = 'IN_SCOPE' AND disposition_status = 'PENDING'), 0)::int
+			FROM interactive_elements
+			WHERE project_id = $1::uuid`, projectID,
+		).Scan(&elems.TotalElements, &elems.ActiveInScope, &elems.OutOfScope, &elems.PendingInScope)
+
+		rows, err := tx.QueryContext(ctx, `
+			SELECT disposition_status, COUNT(*)::int
+			FROM interactive_elements
+			WHERE project_id = $1::uuid AND discovery_status = 'ACTIVE' AND scope_status = 'IN_SCOPE'
+			GROUP BY disposition_status`, projectID)
+		if err == nil {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var st string
+				var cnt int
+				if rows.Scan(&st, &cnt) == nil {
+					elems.ByDisposition[st] = cnt
+				}
+			}
+		}
+		if elems.ActiveInScope > 0 {
+			accounted := elems.ActiveInScope - elems.PendingInScope
+			elems.AccountedPercent = math.Round((float64(accounted)/float64(elems.ActiveInScope))*10000) / 100
+		}
+	}
+	return pages, elems
+}
+
+// InsertReportAISessionTx persists a report_generation ai_sessions row and its ReportingAgent message inside tx.
+func (r *Repository) InsertReportAISessionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	projectID string,
+	userID string,
+	reportTitle string,
+	narr NarrativeResult,
+) (string, error) {
+	if tx == nil {
+		return "", ErrNilTx
+	}
+	sessTitle := sanitizeReportText("Report Narrative: "+reportTitle, 200)
+	if sessTitle == "" {
+		sessTitle = "Report Narrative"
+	}
+	tokensIn := max(0, narr.TokensIn)
+	tokensOut := max(0, narr.TokensOut)
+
+	var sessID string
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO ai_sessions (
+    project_id, user_id, session_purpose, title, privacy_mode, total_tokens_in, total_tokens_out
+)
+VALUES ($1::uuid, $2::uuid, 'report_generation', $3, 'standard', $4, $5)
+RETURNING id::text`,
+		projectID, userID, sessTitle, tokensIn, tokensOut,
+	).Scan(&sessID); err != nil {
+		return "", fmt.Errorf("insert report ai_session: %w", err)
+	}
+
+	payloadJSON, _ := json.Marshal(map[string]any{
+		"executive_summary": narr.ExecutiveSummary,
+		"key_risks":         narr.KeyRisks,
+		"recommendations":   narr.Recommendations,
+		"degraded_mode":     narr.DegradedMode,
+		"fallback_reason":   narr.FallbackReason,
+	})
+	var provPtr, modelPtr *string
+	if narr.ProviderUsed != "" {
+		p := narr.ProviderUsed
+		provPtr = &p
+	}
+	if narr.ModelID != "" {
+		m := narr.ModelID
+		modelPtr = &m
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO ai_messages (
+    session_id, role, agent_name, provider_used, model_used, content, structured_payload, referenced_evidence_ids
+)
+VALUES ($1::uuid, 'agent', 'reporting_agent', $2, $3, $4, $5::jsonb, '[]'::jsonb)`,
+		sessID, provPtr, modelPtr, narr.ExecutiveSummary, string(payloadJSON),
+	); err != nil {
+		return "", fmt.Errorf("insert report ai_message: %w", err)
+	}
+	return sessID, nil
 }
 
 // InsertReportTx persists a generated consolidated report snapshot inside tx.
@@ -187,6 +298,7 @@ func (r *Repository) InsertReportTx(
 	stats SummaryStats,
 	executiveSummary string,
 	bodyMarkdown string,
+	aiSessionID *string,
 ) (Report, error) {
 	if tx == nil {
 		return Report{}, ErrNilTx
@@ -211,11 +323,12 @@ INSERT INTO reports (
     summary_stats,
     executive_summary,
     report_body_markdown,
+    ai_session_id,
     generated_by
 )
-VALUES ($1::uuid, $2, $3::jsonb, $4::jsonb, $5, $6, $7::uuid)
+VALUES ($1::uuid, $2, $3::jsonb, $4::jsonb, $5, $6, $7::uuid, $8::uuid)
 RETURNING `+reportReturningColumns,
-		projectID, title, string(execJSON), string(statsJSON), executiveSummary, bodyMarkdown, generatedBy,
+		projectID, title, string(execJSON), string(statsJSON), executiveSummary, bodyMarkdown, aiSessionID, generatedBy,
 	)
 	rep, err := scanReport(row)
 	if err != nil {

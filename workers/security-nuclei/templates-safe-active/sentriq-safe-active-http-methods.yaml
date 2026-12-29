@@ -1,0 +1,20 @@
+id: sentriq-safe-active-http-methods
+info:
+  name: Allowed Unsafe HTTP Methods Check (SAFE_ACTIVE)
+  author: sentriq
+  severity: low
+  description: Non-destructive lab-only check for advertised TRACE/PUT/DELETE methods via OPTIONS.
+  classification:
+    cwe-id: CWE-749
+http:
+  - method: OPTIONS
+    path:
+      - "{{BaseURL}}/"
+    matchers:
+      - type: word
+        part: header
+        words:
+          - "TRACE"
+          - "PUT"
+          - "DELETE"
+        condition: or

@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "templates": [
+    {
+      "id": "sentriq-safe-active-http-methods",
+      "file": "sentriq-safe-active-http-methods.yaml",
+      "classification": "SAFE_ACTIVE",
+      "sha256": "7d720072b68bd4eff1db21199981df3d9b056c1bdff1552749efc52c1a0a471a",
+      "reviewed": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "sentriq-safe-active-reflected-marker",
+      "file": "sentriq-safe-active-reflected-marker.yaml",
+      "classification": "SAFE_ACTIVE",
+      "sha256": "c1b3a755554f2039e773e26bbc36b99190af0c35fe383d11abba82fbe10c49c3",
+      "reviewed": true,
+      "version": "1.0.0"
+    }
+  ]
+}

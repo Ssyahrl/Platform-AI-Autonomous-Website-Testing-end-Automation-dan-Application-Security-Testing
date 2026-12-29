@@ -861,6 +861,10 @@ func parseAutoRegistrationResultItem(
 	return item, nil
 }
 
+// ErrFindingsPersistenceFailed indicates security or source audit findings failed to persist atomically
+// inside the result ingestion transaction; the transaction is rolled back so the job is NOT marked Completed.
+var ErrFindingsPersistenceFailed = errors.New("execution: findings persistence failed")
+
 // IngestWorkerResult validates worker-result.v1 payload & authorization, enforces idempotency vs
 // conflicting terminal submissions, promotes verified staged artifacts to content-addressed storage BEFORE
 // DB commit, and atomically persists execution_results, evidence, test_case_executions,
@@ -1223,6 +1227,70 @@ WHERE id = $2::uuid AND project_id = $3::uuid AND related_finding_id IS NULL`,
 		}
 	}
 
+	// Atomically persist security/source-audit findings inside the SAME transaction as
+	// execution_results, evidence, and job finalization. Any persistence error rolls back
+	// the entire transaction so a job can NEVER be marked Completed with missing findings.
+	var findingsInserted, findingsDuplicates, findingsSkipped int
+	if finalJob.Status == StatusCompleted {
+		needsFindings := (finalJob.WorkerType == WorkerZAP && finalJob.Module == ModuleSecurity) ||
+			(finalJob.WorkerType == WorkerNuclei && finalJob.Module == ModuleSecurity) ||
+			(finalJob.WorkerType == WorkerSourceAudit && finalJob.Module == ModuleSourceAudit)
+		if needsFindings || s.findingsPersistTx != nil {
+			rawItemsJSON, mErr := json.Marshal(struct {
+				Items []json.RawMessage `json:"items"`
+			}{Items: payload.Items})
+			if mErr != nil {
+				return IngestResultOutput{}, fmt.Errorf("%w: marshal items: %v", ErrFindingsPersistenceFailed, mErr)
+			}
+			var pErr error
+			if s.findingsPersistTx != nil {
+				pErr = s.findingsPersistTx(txCtx, tx, finalJob, res.ID, rawItemsJSON)
+			}
+			if pErr == nil && needsFindings {
+				switch {
+				case finalJob.WorkerType == WorkerZAP && finalJob.Module == ModuleSecurity:
+					zSum, zErr := PersistZAPFindingsFromResultTx(txCtx, tx, s.db, s.audit, finalJob, res.ID, rawItemsJSON)
+					if zErr != nil {
+						pErr = zErr
+					} else {
+						findingsInserted, findingsDuplicates, findingsSkipped = zSum.Inserted, zSum.Duplicates, zSum.Skipped
+					}
+				case finalJob.WorkerType == WorkerNuclei && finalJob.Module == ModuleSecurity:
+					nSum, nErr := PersistNucleiFindingsFromResultTx(txCtx, tx, s.db, s.audit, finalJob, res.ID, rawItemsJSON)
+					if nErr != nil {
+						pErr = nErr
+					} else {
+						findingsInserted, findingsDuplicates, findingsSkipped = nSum.Inserted, nSum.Duplicates, nSum.Skipped
+					}
+				case finalJob.WorkerType == WorkerSourceAudit && finalJob.Module == ModuleSourceAudit:
+					var tgtPtr *string
+					var tid string
+					if qErr := tx.QueryRowContext(txCtx,
+						`SELECT target_id::text FROM test_plans WHERE id = $1::uuid AND project_id = $2::uuid`,
+						finalJob.TestPlanID, finalJob.ProjectID,
+					).Scan(&tid); qErr == nil && tid != "" {
+						tgtPtr = &tid
+					}
+					sSum, sErr := PersistSourceAuditFindingsFromResultTx(txCtx, tx, s.db, s.audit, finalJob, res.ID, tgtPtr, rawItemsJSON)
+					if sErr != nil {
+						pErr = sErr
+					} else {
+						findingsInserted, findingsDuplicates, findingsSkipped = sSum.Inserted, sSum.Duplicates, sSum.Skipped
+					}
+				}
+			}
+			if pErr != nil {
+				_ = tx.Rollback()
+				s.recordAuditBestEffort(ctx, finalJob.ProjectID, "execution.findings_persistence_failed", "execution_jobs", finalJob.ID, map[string]any{
+					"worker_type": finalJob.WorkerType,
+					"module":      finalJob.Module,
+					"reason":      "atomic_findings_persist_error",
+				})
+				return IngestResultOutput{}, fmt.Errorf("%w: %v", ErrFindingsPersistenceFailed, pErr)
+			}
+		}
+	}
+
 	persistedMeta := map[string]any{
 		"result_id":                 res.ID,
 		"worker_id":                 claims.WorkerID,
@@ -1233,6 +1301,9 @@ WHERE id = $2::uuid AND project_id = $3::uuid AND related_finding_id IS NULL`,
 		"evidence_count":            len(promoted),
 		"test_case_execution_count": len(tcItems),
 		"auto_defects_created":      autoDefectsCreated,
+		"findings_inserted":         findingsInserted,
+		"findings_duplicates":       findingsDuplicates,
+		"findings_skipped":          findingsSkipped,
 	}
 	if explorationIDPtr != nil {
 		persistedMeta["exploration_id"] = *explorationIDPtr

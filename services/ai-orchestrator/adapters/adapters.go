@@ -460,6 +460,12 @@ func (a *ollama) Chat(ctx context.Context, req orch.ChatRequest) (orch.ChatRespo
 		}
 	}
 	payload := map[string]any{"model": a.cfg.ModelID, "messages": msgs, "stream": false, "options": opts}
+	if req.JSONMode {
+		payload["format"] = "json"
+	}
+	if req.DisableThinking && isOllamaThinkingModel(a.cfg.ModelID) {
+		payload["think"] = false
+	}
 	status, body, err := a.call(ctx, http.MethodPost, "/api/chat", nil, payload)
 	if err != nil {
 		return orch.ChatResponse{}, err
@@ -480,4 +486,9 @@ func (a *ollama) Chat(ctx context.Context, req orch.ChatRequest) (orch.ChatRespo
 		return orch.ChatResponse{}, &orch.ProviderError{Status: orch.StatusUnavailable, Message: "provider returned a malformed chat payload"}
 	}
 	return orch.ChatResponse{Content: out.Message.Content, ModelID: out.Model, TokensIn: out.PromptEv, TokensOut: out.EvalCount}, nil
+}
+
+func isOllamaThinkingModel(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.Contains(m, "qwen3") || strings.Contains(m, "deepseek-r1") || strings.Contains(m, "qwq")
 }

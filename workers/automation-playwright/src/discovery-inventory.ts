@@ -143,7 +143,7 @@ const SENSITIVE_QUERY_PARAMS = new Set([
 ]);
 
 const DESTRUCTIVE_HINT_RE = /\b(delete|remove|drop|destroy|purge|wipe|terminate|revoke|pay|purchase|checkout|charge|transfer|refund)\b/i;
-const GET_MUTATION_HINT_RE = /(?:^|\/)(?:logout|signout|sign-out|delete|remove|destroy|reset|cancel|unsubscribe|approve|reject)(?:\/|$|\?)|[?&](?:action|op|cmd)=(?:delete|remove|logout|reset|cancel)/i;
+const GET_MUTATION_HINT_RE = /(?:^|\/)(?:logout|signout|sign-out|delete|remove|destroy|reset|cancel|unsubscribe|approve|reject)(?:\/|$|\?)|[?&](?:action|op|cmd)=(?:delete|remove|logout|reset|cancel)|[?&]_?method=(?:delete|put|patch|post)(?:&|$)|[?&]confirm=(?:true|1)(?:&|$)/i;
 
 export function isUnsafeGetLink(rawHref: string, baseUrl: string, readOnlyDenyPaths: string[]): boolean {
   const parsed = canonicalizeDiscoveryURL(rawHref, baseUrl);

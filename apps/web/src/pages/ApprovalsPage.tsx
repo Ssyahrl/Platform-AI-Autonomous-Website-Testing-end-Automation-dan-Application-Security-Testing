@@ -161,7 +161,8 @@ export function ApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialStatus = searchParams.get('status') as 'all' | EffectiveApprovalState | null;
-  const initialProject = searchParams.get('project_id') ?? 'all';
+  const initialProject = searchParams.get('project_id') ?? searchParams.get('projectId') ?? 'all';
+  const initialApprovalId = searchParams.get('approval_id') ?? searchParams.get('approvalId');
 
   const [statusFilter, setStatusFilter] = useState<'all' | EffectiveApprovalState>(
     initialStatus && STATUS_TABS.some((t) => t.key === initialStatus) ? initialStatus : 'all',
@@ -169,7 +170,7 @@ export function ApprovalsPage() {
   const [projectFilter, setProjectFilter] = useState<string>(initialProject || 'all');
   const [page, setPage] = useState<number>(1);
 
-  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(null);
+  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(initialApprovalId || null);
   const [decisionModal, setDecisionModal] = useState<{ approval: Approval; mode: 'approve' | 'reject' } | null>(null);
   const [approveConfirmed, setApproveConfirmed] = useState<boolean>(false);
   const [decisionNote, setDecisionNote] = useState<string>('');
@@ -195,8 +196,9 @@ export function ApprovalsPage() {
     const nextParams = new URLSearchParams();
     if (statusFilter !== 'all') nextParams.set('status', statusFilter);
     if (projectFilter !== 'all') nextParams.set('project_id', projectFilter);
+    if (selectedApprovalId) nextParams.set('approval_id', selectedApprovalId);
     setSearchParams(nextParams, { replace: true });
-  }, [statusFilter, projectFilter, setSearchParams]);
+  }, [statusFilter, projectFilter, selectedApprovalId, setSearchParams]);
 
   const projectsQuery = useQuery({
     queryKey: ['projects', 'filter-options'],

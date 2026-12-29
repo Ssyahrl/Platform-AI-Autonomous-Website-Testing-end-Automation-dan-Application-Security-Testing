@@ -214,18 +214,36 @@ type TurnCommand struct {
 
 // TurnRecord captures one host-tracked autonomous turn lifecycle for crash/anti-replay recovery.
 type TurnRecord struct {
-	Seq               uint64    `json:"seq"`
-	ObsSeq            uint64    `json:"obs_seq,omitempty"`
-	ObsSHA256         string    `json:"obs_sha256,omitempty"`
-	CmdSeq            uint64    `json:"cmd_seq,omitempty"`
-	CmdAction         string    `json:"cmd_action,omitempty"`
-	CmdTarget         string    `json:"cmd_target,omitempty"`
-	State             TurnState `json:"state"`
-	TerminationReason string    `json:"termination_reason,omitempty"`
-	ReplayBlocked     bool      `json:"replay_blocked"`
-	ObservedAt        time.Time `json:"observed_at,omitempty"`
-	CmdIssuedAt       time.Time `json:"cmd_issued_at,omitempty"`
-	CompletedAt       time.Time `json:"completed_at,omitempty"`
+	Seq                uint64    `json:"seq"`
+	ProjectID          string    `json:"project_id,omitempty"`
+	SessionID          string    `json:"session_id,omitempty"`
+	AgentName          string    `json:"agent_name,omitempty"`
+	ObsSeq             uint64    `json:"obs_seq,omitempty"`
+	ObsSHA256          string    `json:"obs_sha256,omitempty"`
+	ObservedURL        string    `json:"observed_url_redacted,omitempty"`
+	TurnStateHash      string    `json:"turn_state_hash,omitempty"`
+	CmdSeq             uint64    `json:"cmd_seq,omitempty"`
+	CmdAction          string    `json:"cmd_action,omitempty"`
+	CmdTarget          string    `json:"cmd_target,omitempty"`
+	CmdIsMutating      bool      `json:"cmd_is_mutating,omitempty"`
+	State              TurnState `json:"state"`
+	TerminationReason  string    `json:"termination_reason,omitempty"`
+	ReplayBlocked      bool      `json:"replay_blocked"`
+	ReasoningStep      int       `json:"reasoning_step,omitempty"`
+	ReplanCount        int       `json:"replan_count,omitempty"`
+	RepeatStateCount   int       `json:"repeat_state_count,omitempty"`
+	LLMAttempts        int       `json:"llm_attempts,omitempty"`
+	ToolRetryCount     int       `json:"tool_retry_count,omitempty"`
+	RetryOfSeq         uint64    `json:"retry_of_seq,omitempty"`
+	ThoughtSummary     string    `json:"thought_summary_redacted,omitempty"`
+	VerificationStatus string    `json:"verification_status,omitempty"`
+	ProviderUsed       string    `json:"provider_used,omitempty"`
+	ModelUsed          string    `json:"model_used,omitempty"`
+	TokensIn           int       `json:"tokens_in,omitempty"`
+	TokensOut          int       `json:"tokens_out,omitempty"`
+	ObservedAt         time.Time `json:"observed_at,omitempty"`
+	CmdIssuedAt        time.Time `json:"cmd_issued_at,omitempty"`
+	CompletedAt        time.Time `json:"completed_at,omitempty"`
 }
 
 // TurnLedger persists monotonic cursors and turn states on host disk (outside container mounts).
@@ -269,11 +287,16 @@ type TurnDeadlines struct {
 	IdleDeadline  time.Duration
 }
 
-// RecoveryReport summarizes ADR-017 crash/restart reconciliation against durable TurnLedger state.
+// RecoveryReport summarizes ADR-017 crash/restart reconciliation against authoritative PostgreSQL state.
 type RecoveryReport struct {
 	LastObsSeq           uint64
 	LastCmdSeq           uint64
 	IncompleteTurnsFound int
+	OrphanCommandsFound  []uint64
+	InvalidObsFiles      []string
+	ValidUnackedObsSeqs  []uint64
+	LedgerRebuiltFromDB  bool
+	DivergenceDetected   bool
 	TransitionedFailed   bool
 }
 
@@ -299,15 +322,16 @@ func DefaultIPCQuotaConfig(env *planhash.AutonomousEnvelope) IPCQuotaConfig {
 
 // StagedTurnChannel coordinates hardened filesystem IPC, envelope enforcement, and crash recovery.
 type StagedTurnChannel struct {
-	mu       sync.Mutex
-	workDir  string
-	verified VerifiedExecutionContext
-	quota    IPCQuotaConfig
-	ledger   TurnLedger
-	db       *sql.DB
-	audit    AuditRecorder
-	store    AutonomousTurnStore
-	nowFn    func() time.Time
+	mu                   sync.Mutex
+	workDir              string
+	verified             VerifiedExecutionContext
+	quota                IPCQuotaConfig
+	ledger               TurnLedger
+	ledgerNeedsRebuild   bool
+	db                   *sql.DB
+	audit                AuditRecorder
+	store                AutonomousTurnStore
+	nowFn                func() time.Time
 }
 
 // NewStagedTurnChannel initializes host staged IPC directories (control/ 0555, out/ipc/ 0750, state/ 0700)
@@ -367,20 +391,32 @@ func NewStagedTurnChannel(
 		},
 	}
 
+	_, hasAuthStore := store.(AuthoritativeTurnStore)
 	if loaded, found, err := loadTurnLedger(cleanWork); err != nil {
-		return nil, err
+		if !hasAuthStore {
+			return nil, err
+		}
+		// When backed by authoritative PostgreSQL, corrupted turn_ledger.json mirror
+		// is tolerated at construction so ReconcileStartup reconstructs it cleanly from DB.
+		ch.ledgerNeedsRebuild = true
 	} else if found {
 		if loaded.ExecutionID != execID || loaded.AttemptNumber != verified.Job.AttemptNumber {
-			return nil, fmt.Errorf("%w: turn ledger binding mismatch (%s a%d vs %s a%d)",
-				ErrIPCSequenceViolation, loaded.ExecutionID, loaded.AttemptNumber, execID, verified.Job.AttemptNumber)
+			if !hasAuthStore {
+				return nil, fmt.Errorf("%w: turn ledger binding mismatch (%s a%d vs %s a%d)",
+					ErrIPCSequenceViolation, loaded.ExecutionID, loaded.AttemptNumber, execID, verified.Job.AttemptNumber)
+			}
+			ch.ledgerNeedsRebuild = true
+		} else {
+			if loaded.AckedObsDigests == nil {
+				loaded.AckedObsDigests = make(map[uint64]string)
+			}
+			if loaded.Turns == nil {
+				loaded.Turns = make(map[uint64]*TurnRecord)
+			}
+			ch.ledger = loaded
 		}
-		if loaded.AckedObsDigests == nil {
-			loaded.AckedObsDigests = make(map[uint64]string)
-		}
-		if loaded.Turns == nil {
-			loaded.Turns = make(map[uint64]*TurnRecord)
-		}
-		ch.ledger = loaded
+	} else if hasAuthStore {
+		ch.ledgerNeedsRebuild = true
 	}
 
 	return ch, nil
@@ -550,40 +586,66 @@ func (c *StagedTurnChannel) readAndAckObservationLocked(ctx context.Context, fil
 
 	// Complete previous CMD_ISSUED turn deterministically once subsequent observation arrives.
 	if prevRec, ok := c.ledger.Turns[expectedSeq-1]; ok && prevRec.State == TurnStateCmdIssued {
+		prevCopy := *prevRec
+		prevCopy.ProjectID = c.verified.Job.ProjectID
 		if obs.ObservationType == "barrier" {
-			prevRec.State = TurnStateBlocked
+			prevCopy.State = TurnStateBlocked
 		} else {
-			prevRec.State = TurnStateApplied
+			prevCopy.State = TurnStateApplied
 		}
-		prevRec.CompletedAt = now
-		c.persistStoreBestEffort(ctx, *prevRec)
+		prevCopy.CompletedAt = now
+		if err := c.persistStoreStrict(ctx, prevCopy); err != nil {
+			return nil, "", err
+		}
+		*prevRec = prevCopy
+	}
+
+	nextPages := c.ledger.CurrentPages
+	if obs.PagesVisited > nextPages {
+		nextPages = obs.PagesVisited
+	}
+	nextReplans := c.ledger.ReplanCount
+	if obs.ReplanCount > nextReplans {
+		nextReplans = obs.ReplanCount
+	}
+	nextRepeats := c.ledger.RepeatStateCount
+	if obs.RepeatStateCount > nextRepeats {
+		nextRepeats = obs.RepeatStateCount
 	}
 
 	rec := &TurnRecord{
-		Seq:        expectedSeq,
-		ObsSeq:     obs.Seq,
-		ObsSHA256:  obsSHA,
-		State:      TurnStateObserved,
-		ObservedAt: now,
+		Seq:              expectedSeq,
+		ProjectID:        c.verified.Job.ProjectID,
+		ObsSeq:           obs.Seq,
+		ObsSHA256:        obsSHA,
+		ObservedURL:      obs.ObservedURL,
+		TurnStateHash:    obs.TurnStateHash,
+		State:            TurnStateObserved,
+		ReasoningStep:    c.ledger.ReasoningStep,
+		ReplanCount:      nextReplans,
+		RepeatStateCount: nextRepeats,
+		ObservedAt:       now,
 	}
+	if err := c.persistStoreStrict(ctx, *rec); err != nil {
+		return nil, "", err
+	}
+
 	c.ledger.Turns[expectedSeq] = rec
 	c.ledger.LastAckedObsSeq = expectedSeq
 	c.ledger.AckedObsDigests[expectedSeq] = obsSHA
-	if obs.PagesVisited > c.ledger.CurrentPages {
-		c.ledger.CurrentPages = obs.PagesVisited
-	}
-	if obs.ReplanCount > c.ledger.ReplanCount {
-		c.ledger.ReplanCount = obs.ReplanCount
-	}
-	if obs.RepeatStateCount > c.ledger.RepeatStateCount {
-		c.ledger.RepeatStateCount = obs.RepeatStateCount
-	}
+	c.ledger.CurrentPages = nextPages
+	c.ledger.ReplanCount = nextReplans
+	c.ledger.RepeatStateCount = nextRepeats
 	c.ledger.UpdatedAt = now
 
-	if err := saveTurnLedger(c.workDir, c.ledger); err != nil {
-		return nil, "", err
+	if c.store == nil {
+		if err := saveTurnLedger(c.workDir, c.ledger); err != nil {
+			return nil, "", err
+		}
+	} else {
+		// Mirror only when PostgreSQL is authoritative.
+		_ = saveTurnLedger(c.workDir, c.ledger)
 	}
-	c.persistStoreBestEffort(ctx, *rec)
 	return &obs, obsSHA, nil
 }
 
@@ -620,9 +682,21 @@ func (c *StagedTurnChannel) WaitForNextObservation(ctx context.Context, deadline
 	}
 }
 
-// AuthorizeAndIssueCommand validates approval + ADR-016 AutonomousEnvelope bounds + anti-replay
-// state BEFORE recording CMD_ISSUED in TurnLedger and writing /work/control/cmd_<seq>.json (0444 in 0555).
+// AuthorizeAndIssueCommand validates approval + ADR-016 AutonomousEnvelope bounds + server-derived
+// mutation policy + anti-replay state BEFORE committing CMD_ISSUED to PostgreSQL and staging cmd_<seq>.json.
+// Any caller/LLM-supplied cmd.IsMutating value is NEVER trusted and is overwritten with the server-derived result.
 func (c *StagedTurnChannel) AuthorizeAndIssueCommand(ctx context.Context, now time.Time, cmd TurnCommand) error {
+	return c.AuthorizeAndIssueCommandWithElementRisk(ctx, now, cmd, ElementRiskContext{})
+}
+
+// AuthorizeAndIssueCommandWithElementRisk enforces independent server-side mutation and URL risk
+// classification using verified DOM/inventory metadata (never untrusted LLM assertions).
+func (c *StagedTurnChannel) AuthorizeAndIssueCommandWithElementRisk(
+	ctx context.Context,
+	now time.Time,
+	cmd TurnCommand,
+	elemRisk ElementRiskContext,
+) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -693,42 +767,68 @@ func (c *StagedTurnChannel) AuthorizeAndIssueCommand(ctx context.Context, now ti
 	if !IsValidTurnAction(cmd.Action) {
 		return fmt.Errorf("%w: invalid turn command action %q", ErrIPCInvalidPayload, cmd.Action)
 	}
-	if cmd.Action == "authenticate" && strings.TrimSpace(cmd.ValueRef) == "" {
-		return fmt.Errorf("%w: authenticate command requires symbolic value_ref (never plaintext)", ErrIPCInvalidPayload)
+
+	// 4. Server-derived mutation & URL risk classification (NEVER trust caller/LLM cmd.IsMutating!).
+	combinedExcludes := append([]string(nil), c.verified.Snapshot.Scope.ExcludePaths...)
+	combinedExcludes = append(combinedExcludes, c.verified.Envelope.ExcludePaths...)
+	derivedMutating, endpointRisk, polErr := ClassifyTurnActionMutation(cmd, elemRisk, combinedExcludes, c.verified.Envelope)
+	cmd.IsMutating = derivedMutating
+	if polErr != nil {
+		if errors.Is(polErr, planhash.ErrEnvelopeExpansionRequiresApproval) {
+			c.recordSecurityAuditBestEffort(ctx, "execution.envelope_expansion_blocked", polErr)
+		}
+		return polErr
 	}
 
-	// 4. Envelope & Scope enforcement BEFORE persistence (ADR-016 + ADR-017).
+	// 5. Envelope & Scope enforcement BEFORE persistence (ADR-016 + ADR-017).
 	if cmd.Action != "stop" {
 		nextStep := c.ledger.ReasoningStep + 1
 		method := strings.ToUpper(strings.TrimSpace(cmd.Method))
-		isMutating := cmd.IsMutating || (cmd.Action == "fill" && method != "GET")
 		if cmd.Action == "goto" && method == "" {
 			method = "GET"
 		}
 
 		actionCheck := planhash.ActionEnvelopeCheck{
-			TargetURL:        cmd.TargetURL,
+			TargetURL:        firstNonEmptyString(cmd.TargetURL, func() string { if cmd.Action == "goto" { return cmd.Target }; return "" }()),
 			Method:           method,
-			IsMutating:       isMutating,
+			IsMutating:       derivedMutating,
 			AccountID:        cmd.AccountID,
 			CurrentPages:     c.ledger.CurrentPages,
 			ReasoningStep:    nextStep,
 			ReplanCount:      c.ledger.ReplanCount,
 			RepeatStateCount: c.ledger.RepeatStateCount,
 		}
-		if envErr := planhash.ValidateActionWithinEnvelope(*c.verified.Envelope, c.verified.Snapshot.Scope, actionCheck); envErr != nil {
+		envErr := planhash.ValidateActionWithinEnvelope(*c.verified.Envelope, c.verified.Snapshot.Scope, actionCheck)
+		if envErr == nil && c.verified.Envelope.MutationPolicy == planhash.MutationPolicyReadOnly &&
+			(derivedMutating || (cmd.Action == "goto" && endpointRisk != EndpointRiskSafeReadOnly)) {
+			envErr = fmt.Errorf("%w: %s blocked under read_only mutation_policy (risk=%s)",
+				planhash.ErrEnvelopeExpansionRequiresApproval, cmd.Action, endpointRisk)
+		}
+		if envErr != nil {
+			var stopRec TurnRecord
+			if existing, ok := c.ledger.Turns[cmd.Seq]; ok && existing != nil {
+				stopRec = *existing
+			} else {
+				stopRec = TurnRecord{Seq: cmd.Seq}
+			}
+			stopRec.ProjectID = c.verified.Job.ProjectID
+			stopRec.CmdSeq = cmd.Seq
+			stopRec.CmdAction = cmd.Action
+			stopRec.CmdTarget = RedactExecutionText(firstNonEmptyString(cmd.TargetURL, cmd.Target), 512)
+			stopRec.CmdIsMutating = derivedMutating
+			stopRec.State = TurnStateEnvelopeStop
+			stopRec.TerminationReason = planhash.ErrCodeEnvelopeExpansionRequiresApproval
+			stopRec.ReplayBlocked = true
+			stopRec.CompletedAt = refNow
+			if pErr := c.persistStoreStrict(ctx, stopRec); pErr != nil {
+				c.recordSecurityAuditBestEffort(ctx, "execution.envelope_expansion_blocked", envErr)
+				return fmt.Errorf("%w: %v", pErr, envErr)
+			}
 			rec := c.getOrInitTurnRecordLocked(cmd.Seq)
-			rec.CmdSeq = cmd.Seq
-			rec.CmdAction = cmd.Action
-			rec.CmdTarget = RedactExecutionText(firstNonEmptyString(cmd.TargetURL, cmd.Target), 512)
-			rec.State = TurnStateEnvelopeStop
-			rec.TerminationReason = planhash.ErrCodeEnvelopeExpansionRequiresApproval
-			rec.ReplayBlocked = true
-			rec.CompletedAt = refNow
+			*rec = stopRec
 			c.ledger.LastIssuedCmdSeq = cmd.Seq
 			c.ledger.UpdatedAt = refNow
 			_ = saveTurnLedger(c.workDir, c.ledger)
-			c.persistStoreBestEffort(ctx, *rec)
 			c.recordSecurityAuditBestEffort(ctx, "execution.envelope_expansion_blocked", envErr)
 			return envErr
 		}
@@ -742,27 +842,85 @@ func (c *StagedTurnChannel) AuthorizeAndIssueCommand(ctx context.Context, now ti
 		return fmt.Errorf("%w: cmd_%d.json (%d bytes) exceeds 64 KiB cap", ErrIPCQuotaExceeded, cmd.Seq, len(rawCmd))
 	}
 
-	// 5. Persist durable CMD_ISSUED BEFORE writing cmd_<seq>.json to disk (crash recovery guarantee!).
-	rec := c.getOrInitTurnRecordLocked(cmd.Seq)
-	rec.CmdSeq = cmd.Seq
-	rec.CmdAction = cmd.Action
-	rec.CmdTarget = RedactExecutionText(firstNonEmptyString(cmd.TargetURL, cmd.Target), 512)
-	rec.State = TurnStateCmdIssued
-	rec.CmdIssuedAt = refNow
-	if cmd.Action != "stop" {
-		c.ledger.ReasoningStep++
+	// 5. DB-FIRST persistence ordering: commit CMD_ISSUED to PostgreSQL BEFORE staging cmd_<seq>.json!
+	// When no DB store is attached (pure filesystem unit tests), fall back to TurnLedger first.
+	var pendingRec TurnRecord
+	if existing, ok := c.ledger.Turns[cmd.Seq]; ok && existing != nil {
+		pendingRec = *existing
+	} else {
+		pendingRec = TurnRecord{Seq: cmd.Seq}
 	}
+	pendingRec.ProjectID = c.verified.Job.ProjectID
+	if pendingRec.ObsSeq == 0 && cmd.ExpectedObsSeq > 0 {
+		pendingRec.ObsSeq = cmd.ExpectedObsSeq
+	}
+	pendingRec.CmdSeq = cmd.Seq
+	pendingRec.CmdAction = cmd.Action
+	pendingRec.CmdTarget = RedactExecutionText(firstNonEmptyString(cmd.TargetURL, cmd.Target), 512)
+	pendingRec.CmdIsMutating = cmd.IsMutating
+	pendingRec.State = TurnStateCmdIssued
+	pendingRec.CmdIssuedAt = refNow
+	nextReasoningStep := c.ledger.ReasoningStep
+	if cmd.Action != "stop" {
+		nextReasoningStep++
+	}
+	pendingRec.ReasoningStep = nextReasoningStep
+	pendingRec.ReplanCount = c.ledger.ReplanCount
+	pendingRec.RepeatStateCount = c.ledger.RepeatStateCount
+
+	if c.store != nil {
+		if err := c.persistStoreStrict(ctx, pendingRec); err != nil {
+			// DB commit failed: NEVER stage cmd_<seq>.json, NEVER advance local ledger!
+			return fmt.Errorf("%w: %w", ErrTurnPersistenceFailed, err)
+		}
+	} else {
+		// Store-less unit test mode: keep durable local ledger write before staging.
+		nextLedger := c.ledger
+		nextLedger.ReasoningStep = nextReasoningStep
+		nextLedger.LastIssuedCmdSeq = cmd.Seq
+		nextLedger.UpdatedAt = refNow
+		prevEntry := c.ledger.Turns[cmd.Seq]
+		cpRec := pendingRec
+		nextLedger.Turns[cmd.Seq] = &cpRec
+		if err := saveTurnLedger(c.workDir, nextLedger); err != nil {
+			if prevEntry == nil {
+				delete(c.ledger.Turns, cmd.Seq)
+			} else {
+				c.ledger.Turns[cmd.Seq] = prevEntry
+			}
+			return err
+		}
+	}
+
+	// 6. Only AFTER authoritative commit succeeds, atomically stage control/cmd_<seq>.json (0444 inside 0555 dir).
+	if err := writeControlCommandAtomic(c.workDir, cmdFileName, rawCmd); err != nil {
+		if c.store != nil {
+			// Staging failed after DB commit: persist terminal FAILED and permanently block replay of seq.
+			failRec := pendingRec
+			failRec.State = TurnStateFailed
+			failRec.TerminationReason = TerminationCmdStageWriteFailed
+			failRec.ReplayBlocked = true
+			failRec.CompletedAt = refNow
+			_ = c.persistStoreStrict(ctx, failRec)
+			rec := c.getOrInitTurnRecordLocked(cmd.Seq)
+			*rec = failRec
+			c.ledger.ReasoningStep = nextReasoningStep
+			c.ledger.LastIssuedCmdSeq = cmd.Seq
+			c.ledger.UpdatedAt = refNow
+			_ = saveTurnLedger(c.workDir, c.ledger)
+			c.recordSecurityAuditBestEffort(ctx, "execution.ipc_cmd_stage_failed", err)
+		}
+		return err
+	}
+
+	// 7. Update in-memory cursor and local TurnLedger mirror (best-effort when DB is authoritative).
+	rec := c.getOrInitTurnRecordLocked(cmd.Seq)
+	*rec = pendingRec
+	c.ledger.ReasoningStep = nextReasoningStep
 	c.ledger.LastIssuedCmdSeq = cmd.Seq
 	c.ledger.UpdatedAt = refNow
-
-	if err := saveTurnLedger(c.workDir, c.ledger); err != nil {
-		return err
-	}
-	c.persistStoreBestEffort(ctx, *rec)
-
-	// 6. Atomic write to control/cmd_<seq>.json (0444 inside 0555 dir).
-	if err := writeControlCommandAtomic(c.workDir, cmdFileName, rawCmd); err != nil {
-		return err
+	if c.store != nil {
+		_ = saveTurnLedger(c.workDir, c.ledger)
 	}
 	return nil
 }
@@ -802,7 +960,9 @@ func (c *StagedTurnChannel) RecoverInterruptedTurns(
 			rec.ReplayBlocked = true
 			rec.CompletedAt = now
 			rep.IncompleteTurnsFound++
-			c.persistStoreBestEffort(ctx, *rec)
+			if err := c.persistStoreStrict(ctx, *rec); err != nil {
+				return rep, err
+			}
 		}
 	}
 
@@ -926,11 +1086,276 @@ func (c *StagedTurnChannel) getOrInitTurnRecordLocked(seq uint64) *TurnRecord {
 	return rec
 }
 
-func (c *StagedTurnChannel) persistStoreBestEffort(ctx context.Context, rec TurnRecord) {
+func (c *StagedTurnChannel) persistStoreStrict(ctx context.Context, rec TurnRecord) error {
 	if c.store == nil {
-		return
+		return nil
 	}
-	_ = c.store.UpsertTurnTx(ctx, c.ledger.ExecutionID, c.ledger.AttemptNumber, rec)
+	if err := c.store.UpsertTurnTx(ctx, c.ledger.ExecutionID, c.ledger.AttemptNumber, rec); err != nil {
+		return fmt.Errorf("%w: %w", ErrTurnPersistenceFailed, err)
+	}
+	return nil
+}
+
+var cmdFilePattern = regexp.MustCompile(`^cmd_([1-9][0-9]*)\.json$`)
+
+func listControlCommandSeqsSafe(workDir string) ([]uint64, error) {
+	ctrlRoot, err := openSubdirRootSafe(workDir, ipcControlSubdir, true)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = ctrlRoot.Close() }()
+
+	dirFile, err := ctrlRoot.OpenFile(".", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open control dir: %v", ErrWorkspaceSecurity, err)
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	var seqs []uint64
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".tmp") {
+			continue
+		}
+		m := cmdFilePattern.FindStringSubmatch(name)
+		if len(m) != 2 {
+			continue
+		}
+		seq, pErr := strconv.ParseUint(m[1], 10, 64)
+		if pErr == nil && seq > 0 {
+			seqs = append(seqs, seq)
+		}
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	return seqs, nil
+}
+
+// ReconcileStartup performs authoritative startup reconciliation using PostgreSQL as the sole
+// source of truth and verifies the worker/container is stopped before closing interrupted turns.
+// It reconstructs missing/corrupted turn_ledger.json mirrors, rejects unexplained orphan cmd_<seq>.json
+// files fail-closed, and never advances LastAckedObsSeq merely because an obs_<seq>.json file exists.
+func (c *StagedTurnChannel) ReconcileStartup(
+	ctx context.Context,
+	svc *Service,
+	isWorkerStopped WorkerStopVerifier,
+	crashClassification string,
+) (RecoveryReport, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if isWorkerStopped == nil {
+		return RecoveryReport{}, fmt.Errorf("%w: worker stop verifier is required", ErrWorkerStillRunning)
+	}
+	stopped, vErr := isWorkerStopped(ctx, c.ledger.ExecutionID, c.ledger.AttemptNumber)
+	if vErr != nil {
+		return RecoveryReport{}, fmt.Errorf("%w: verify worker state failed: %v", ErrWorkerStillRunning, vErr)
+	}
+	if !stopped {
+		return RecoveryReport{}, fmt.Errorf("%w: execution=%s attempt=%d", ErrWorkerStillRunning, c.ledger.ExecutionID, c.ledger.AttemptNumber)
+	}
+
+	now := c.nowFn().UTC()
+	rep := RecoveryReport{}
+
+	// 1. Re-seal control directory defensively.
+	_ = os.Chmod(filepath.Join(c.workDir, ipcControlSubdir), IPCControlDirMode)
+
+	// 2. Load authoritative records strictly from PostgreSQL when AuthoritativeTurnStore is wired.
+	authStore, isAuth := c.store.(AuthoritativeTurnStore)
+	if isAuth {
+		dbTurns, err := authStore.ListTurns(ctx, c.verified.Job.ProjectID, c.ledger.ExecutionID, c.ledger.AttemptNumber)
+		if err != nil {
+			return rep, err
+		}
+		rebuilt := TurnLedger{
+			ExecutionID:     c.ledger.ExecutionID,
+			AttemptNumber:   c.ledger.AttemptNumber,
+			AckedObsDigests: make(map[uint64]string),
+			Turns:           make(map[uint64]*TurnRecord),
+			UpdatedAt:       now,
+		}
+		for _, r := range dbTurns {
+			cp := r
+			rebuilt.Turns[r.Seq] = &cp
+			if r.ObsSeq > rebuilt.LastAckedObsSeq {
+				rebuilt.LastAckedObsSeq = r.ObsSeq
+			}
+			if r.ObsSeq > 0 && r.ObsSHA256 != "" {
+				rebuilt.AckedObsDigests[r.ObsSeq] = r.ObsSHA256
+			}
+			if r.CmdSeq > rebuilt.LastIssuedCmdSeq {
+				rebuilt.LastIssuedCmdSeq = r.CmdSeq
+			}
+			if r.ReasoningStep > rebuilt.ReasoningStep {
+				rebuilt.ReasoningStep = r.ReasoningStep
+			}
+			if r.ReplanCount > rebuilt.ReplanCount {
+				rebuilt.ReplanCount = r.ReplanCount
+			}
+			if r.RepeatStateCount > rebuilt.RepeatStateCount {
+				rebuilt.RepeatStateCount = r.RepeatStateCount
+			}
+		}
+		c.ledger = rebuilt
+		if c.ledgerNeedsRebuild {
+			rep.LedgerRebuiltFromDB = true
+		}
+	}
+
+	rep.LastObsSeq = c.ledger.LastAckedObsSeq
+	rep.LastCmdSeq = c.ledger.LastIssuedCmdSeq
+
+	// 3. Detect orphan cmd_<seq>.json files on disk without matching authoritative DB records.
+	diskCmdSeqs, err := listControlCommandSeqsSafe(c.workDir)
+	if err != nil {
+		return rep, err
+	}
+	for _, seq := range diskCmdSeqs {
+		rec, ok := c.ledger.Turns[seq]
+		if !ok || rec == nil || rec.CmdSeq != seq {
+			rep.OrphanCommandsFound = append(rep.OrphanCommandsFound, seq)
+			rep.DivergenceDetected = true
+			if seq > c.ledger.LastIssuedCmdSeq {
+				c.ledger.LastIssuedCmdSeq = seq
+			}
+		}
+	}
+
+	// 4. Inspect unacknowledged obs_<seq>.json files strictly WITHOUT advancing LastAckedObsSeq.
+	obsNames, obsErr := listRegularEntriesRootSafe(c.workDir, ipcOutSubdir, true)
+	if obsErr == nil {
+		for _, name := range obsNames {
+			if strings.HasPrefix(name, ".tmp") {
+				continue
+			}
+			m := obsFilePattern.FindStringSubmatch(name)
+			if len(m) != 2 {
+				rep.InvalidObsFiles = append(rep.InvalidObsFiles, name)
+				continue
+			}
+			seq, pErr := strconv.ParseUint(m[1], 10, 64)
+			if pErr != nil || seq <= c.ledger.LastAckedObsSeq {
+				continue
+			}
+			raw, _, rErr := openSubdirFileHardened(c.workDir, ipcOutSubdir, name, c.quota.MaxObsBytes)
+			if rErr != nil {
+				rep.InvalidObsFiles = append(rep.InvalidObsFiles, name)
+				continue
+			}
+			if _, vErr := parseStrictTurnObservation(raw, c.ledger.ExecutionID, c.ledger.AttemptNumber, seq); vErr != nil {
+				rep.InvalidObsFiles = append(rep.InvalidObsFiles, name)
+				continue
+			}
+			rep.ValidUnackedObsSeqs = append(rep.ValidUnackedObsSeqs, seq)
+		}
+	}
+
+	// 5. Close interrupted CMD_ISSUED turns strictly in PostgreSQL (zero replay).
+	if isAuth {
+		closed, recErr := authStore.RecoverPendingTurns(ctx, c.ledger.ExecutionID, c.ledger.AttemptNumber, now, TerminationIncompleteTurn)
+		if recErr != nil {
+			return rep, recErr
+		}
+		rep.IncompleteTurnsFound = closed
+		for _, rec := range c.ledger.Turns {
+			if rec.State == TurnStateCmdIssued {
+				rec.State = TurnStateFailed
+				rec.TerminationReason = TerminationIncompleteTurn
+				rec.ReplayBlocked = true
+				rec.CompletedAt = now
+			}
+		}
+	} else {
+		seqs := make([]uint64, 0, len(c.ledger.Turns))
+		for seq := range c.ledger.Turns {
+			seqs = append(seqs, seq)
+		}
+		sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+		for _, seq := range seqs {
+			rec := c.ledger.Turns[seq]
+			if rec.State == TurnStateCmdIssued {
+				rec.State = TurnStateFailed
+				rec.TerminationReason = TerminationIncompleteTurn
+				rec.ReplayBlocked = true
+				rec.CompletedAt = now
+				if err := c.persistStoreStrict(ctx, *rec); err != nil {
+					return rep, err
+				}
+				rep.IncompleteTurnsFound++
+			}
+		}
+	}
+
+	rep.LastObsSeq = c.ledger.LastAckedObsSeq
+	rep.LastCmdSeq = c.ledger.LastIssuedCmdSeq
+
+	// 6. Persist mirror turn_ledger.json (best-effort reconstruction when DB is authoritative).
+	if c.ledgerNeedsRebuild || rep.IncompleteTurnsFound > 0 || rep.DivergenceDetected {
+		c.ledger.UpdatedAt = now
+		if err := saveTurnLedger(c.workDir, c.ledger); err == nil && c.ledgerNeedsRebuild {
+			rep.LedgerRebuiltFromDB = true
+			c.ledgerNeedsRebuild = false
+		}
+	}
+
+	// 7. Fail-closed handling for orphan command divergence (blocks replay & transitions job Failed).
+	if rep.DivergenceDetected {
+		c.recordAuditEventBestEffort(ctx, "execution.ipc_ledger_divergence", map[string]any{
+			"attempt_number":        c.ledger.AttemptNumber,
+			"orphan_command_seqs":   rep.OrphanCommandsFound,
+			"termination_reason":    TerminationIPCLedgerDivergence,
+			"replay_blocked":        true,
+		})
+		if svc != nil {
+			fc := FailureWorkerCrash
+			msg := fmt.Sprintf("orphan IPC command files without authoritative DB records (%s): %v", TerminationIPCLedgerDivergence, rep.OrphanCommandsFound)
+			if cur, gErr := svc.GetByID(ctx, c.ledger.ExecutionID); gErr == nil && !IsTerminal(cur.Status) {
+				if _, trErr := svc.Transition(ctx, c.ledger.ExecutionID, StatusFailed, TransitionOptions{
+					FailureClassification: &fc,
+					ErrorMessage:          &msg,
+					Reason:                "ipc_ledger_divergence",
+				}); trErr == nil {
+					rep.TransitionedFailed = true
+				}
+			}
+		}
+		return rep, fmt.Errorf("%w: orphan cmd seqs=%v", ErrIPCLedgerDivergence, rep.OrphanCommandsFound)
+	}
+
+	if rep.IncompleteTurnsFound > 0 {
+		c.recordAuditEventBestEffort(ctx, "execution.ipc_incomplete_turn_recovered", map[string]any{
+			"attempt_number":         c.ledger.AttemptNumber,
+			"last_obs_seq":           rep.LastObsSeq,
+			"last_cmd_seq":           rep.LastCmdSeq,
+			"incomplete_turns_found": rep.IncompleteTurnsFound,
+			"termination_reason":     TerminationIncompleteTurn,
+			"replay_blocked":         true,
+		})
+		if svc != nil {
+			fc := strings.TrimSpace(crashClassification)
+			if fc == "" || !IsValidFailureClassification(fc) {
+				fc = FailureWorkerCrash
+			}
+			msg := fmt.Sprintf("interrupted autonomous turn while CMD_ISSUED (%s); zero-replay recovery applied", TerminationIncompleteTurn)
+			if cur, getErr := svc.GetByID(ctx, c.ledger.ExecutionID); getErr == nil && !IsTerminal(cur.Status) {
+				if _, trErr := svc.Transition(ctx, c.ledger.ExecutionID, StatusFailed, TransitionOptions{
+					FailureClassification: &fc,
+					ErrorMessage:          &msg,
+					Reason:                "ipc_incomplete_turn_recovery",
+				}); trErr == nil {
+					rep.TransitionedFailed = true
+				}
+			}
+		}
+	}
+
+	return rep, nil
 }
 
 func (c *StagedTurnChannel) recordSecurityAuditBestEffort(ctx context.Context, eventType string, secErr error) {

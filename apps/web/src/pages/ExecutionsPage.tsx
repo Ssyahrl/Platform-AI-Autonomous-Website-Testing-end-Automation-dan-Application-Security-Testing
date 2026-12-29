@@ -40,6 +40,7 @@ export function ExecutionsPage() {
     <AppShell
       pageTitle="Test Executions"
       pageSubtitle="Live monitoring and execution history for isolated Docker workers, target_contacted status, and verified evidence artifacts."
+      showDemoBanner={false}
     >
       <Card
         title="Execution Jobs"

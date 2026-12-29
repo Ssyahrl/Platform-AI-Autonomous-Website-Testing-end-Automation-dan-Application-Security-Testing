@@ -175,6 +175,48 @@ export function QATestCaseSpreadsheet({
     enabled: Boolean(activeExplorationId),
   });
 
+  const inventoryQuery = useQuery({
+    queryKey: ['exploration-inventory', activeExplorationId],
+    queryFn: () => sentriqApiClient.getExplorationInventory(activeExplorationId!),
+    enabled: Boolean(activeExplorationId),
+    retry: false,
+  });
+
+  const inventoryElementsQuery = useQuery({
+    queryKey: ['exploration-inventory-elements', activeExplorationId],
+    queryFn: () => sentriqApiClient.listInventoryElements(activeExplorationId!, { limit: 25 }),
+    enabled: Boolean(activeExplorationId),
+    retry: false,
+  });
+
+  const inventoryLinksQuery = useQuery({
+    queryKey: ['exploration-inventory-links', activeExplorationId],
+    queryFn: () => sentriqApiClient.listInventoryLinks(activeExplorationId!, { limit: 25 }),
+    enabled: Boolean(activeExplorationId),
+    retry: false,
+  });
+
+  const inventoryReceiptQuery = useQuery({
+    queryKey: ['exploration-inventory-receipt', activeExplorationId],
+    queryFn: () => sentriqApiClient.getInventoryReceipt(activeExplorationId!),
+    enabled: Boolean(activeExplorationId),
+    retry: false,
+  });
+
+  const generateCasesMutation = useMutation({
+    mutationFn: (explorationId: string) =>
+      sentriqApiClient.generateExplorationTestCases(explorationId, { max_test_cases: 20 }),
+    onSuccess: (res) => {
+      const count = typeof res.generated_count === 'number' ? res.generated_count : 0;
+      setActionSuccess(`QA Agent generated ${count} draft test case(s) linked to real interactive elements.`);
+      setActionError(null);
+      refreshTestCases();
+      void queryClient.invalidateQueries({ queryKey: ['exploration-inventory', activeExplorationId] });
+      void queryClient.invalidateQueries({ queryKey: ['exploration-inventory-elements', activeExplorationId] });
+    },
+    onError: (err) => setActionError(formatErr(err)),
+  });
+
   const featureNameMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const f of featuresQuery.data?.items ?? []) {
@@ -788,7 +830,69 @@ export function QATestCaseSpreadsheet({
                     label: `${ex.status} · ${ex.pages_visited} pages / ${ex.forms_detected} forms (${ex.id.slice(0, 8)})`,
                   }))}
                 />
+                <Button
+                  size="small"
+                  type="primary"
+                  disabled={projectArchived || !activeExplorationId}
+                  loading={generateCasesMutation.isPending}
+                  onClick={() => activeExplorationId && generateCasesMutation.mutate(activeExplorationId)}
+                >
+                  Generate Test Cases (AI)
+                </Button>
               </Space>
+
+              {inventoryQuery.data && (
+                <div style={{ fontSize: 12, color: 'var(--semi-color-text-2)' }}>
+                  Element Inventory: {String(inventoryQuery.data.total_elements ?? 0)} total ·{' '}
+                  {String(inventoryQuery.data.active_in_scope_elements ?? 0)} active in-scope ·{' '}
+                  {String(inventoryQuery.data.pending_elements ?? 0)} pending disposition
+                  {inventoryLinksQuery.isLoading
+                    ? ' · loading test-case links...'
+                    : inventoryLinksQuery.data
+                      ? ` · ${inventoryLinksQuery.data.items.length} test-case link(s)`
+                      : ''}
+                  {inventoryReceiptQuery.data?.sha256_digest
+                    ? ` · receipt ${inventoryReceiptQuery.data.sha256_digest.slice(0, 12)}...`
+                    : ''}
+                </div>
+              )}
+              {inventoryLinksQuery.isError && (
+                <Space align="center">
+                  <Typography.Text size="small" type="danger">
+                    {inventoryLinksQuery.error instanceof Error
+                      ? `Failed to load inventory links: ${inventoryLinksQuery.error.message}`
+                      : 'Failed to load inventory links.'}
+                  </Typography.Text>
+                  <Button size="small" onClick={() => void inventoryLinksQuery.refetch()}>
+                    Retry Links
+                  </Button>
+                </Space>
+              )}
+              {inventoryReceiptQuery.isError && (
+                <Space align="center">
+                  <Typography.Text size="small" type="tertiary">
+                    Inventory receipt unavailable yet (exploration may still be running or pre-v1.2).
+                  </Typography.Text>
+                  <Button size="small" onClick={() => void inventoryReceiptQuery.refetch()}>
+                    Retry Receipt
+                  </Button>
+                </Space>
+              )}
+
+              {(inventoryElementsQuery.data?.items?.length ?? 0) > 0 && (
+                <Table
+                  size="small"
+                  rowKey={(row) => String(row?.id ?? row?.element_uid ?? Math.random())}
+                  pagination={false}
+                  dataSource={inventoryElementsQuery.data?.items ?? []}
+                  columns={[
+                    { title: 'Type', dataIndex: 'element_type', width: 110, render: (v: string) => <Tag size="small">{v}</Tag> },
+                    { title: 'Name', dataIndex: 'accessible_name' },
+                    { title: 'Scope', dataIndex: 'scope_status', width: 110 },
+                    { title: 'Disposition', dataIndex: 'disposition_status', width: 150, render: (v: string) => <Tag size="small" color={v === 'HAS_TEST_CASE' ? 'green' : 'blue'}>{v}</Tag> },
+                  ]}
+                />
+              )}
 
               <Table
                 size="small"

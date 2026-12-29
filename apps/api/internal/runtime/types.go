@@ -34,6 +34,8 @@ var (
 	ErrContainerStopTimeout = errors.New("runtime: container graceful stop timed out")
 	// ErrContainerRemoveFailed indicates Docker failed to remove the container.
 	ErrContainerRemoveFailed = errors.New("runtime: container removal failed")
+	// ErrContainerRemoveInProgress indicates Docker reported removal already in progress and did not confirm removal before the wait deadline.
+	ErrContainerRemoveInProgress = errors.New("runtime: container removal already in progress")
 )
 
 // Failure classification constants aligned with execution_jobs.failure_classification.
@@ -104,6 +106,8 @@ type ExecNetwork struct {
 type ProxyContainerSpec struct {
 	ExecutionID        string
 	AttemptNumber      int
+	DBScope            string
+	InstanceID         string
 	Image              string
 	User               string
 	ExecNetwork        ExecNetwork
@@ -119,11 +123,15 @@ type ProxyContainerSpec struct {
 
 // ManagedContainerInfo summarizes an active or exited SENTRIQ-managed container for orphan recovery.
 type ManagedContainerInfo struct {
-	ID          string
-	Name        string
-	ExecutionID string
-	Component   string
-	Running     bool
+	ID            string
+	Name          string
+	ExecutionID   string
+	Component     string
+	AttemptNumber int
+	DBScope       string
+	InstanceID    string
+	Labels        map[string]string
+	Running       bool
 }
 
 // ImageRef represents a strictly digest-pinned container image reference.
@@ -214,6 +222,8 @@ type LabelSpec struct {
 	WorkerID      string
 	AttemptNumber int
 	WorkerType    string
+	DBScope       string
+	InstanceID    string
 	Extra         map[string]string
 }
 

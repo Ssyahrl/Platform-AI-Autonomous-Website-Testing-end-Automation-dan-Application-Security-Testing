@@ -57,8 +57,9 @@ type RegisterRequest struct {
 	AllowedHosts        []string           `json:"allowed_hosts"`
 	IncludePaths        []string           `json:"include_paths"`
 	ExcludePaths        []string           `json:"exclude_paths"`
-	AllowedMethods      []string           `json:"allowed_methods"`
-	AllowActiveScan     bool               `json:"allow_active_scan"`
+	AllowedMethods       []string           `json:"allowed_methods"`
+	AllowedAuthPostPaths []string           `json:"allowed_auth_post_paths,omitempty"`
+	AllowActiveScan      bool               `json:"allow_active_scan"`
 	MaxRequestsPerSec   int                `json:"max_requests_per_sec"`
 	TTLSeconds          int                `json:"ttl_seconds"`
 }
@@ -90,8 +91,9 @@ type Entry struct {
 	allowedHosts        []allowedHostEntry
 	includePaths        []string
 	excludePaths        []string
-	allowedMethods      map[string]struct{}
-	AllowActiveScan     bool
+	allowedMethods       map[string]struct{}
+	allowedAuthPostPaths map[string]struct{}
+	AllowActiveScan      bool
 	MaxRequestsPerSec   int
 	ExpiresAt           time.Time
 
@@ -231,6 +233,10 @@ func (s *Store) Register(req RegisterRequest) (Summary, error) {
 	if err != nil {
 		return Summary{}, fmt.Errorf("%w: %v", ErrInvalidLease, err)
 	}
+	authPostPaths, err := parseAllowedAuthPostPaths(req.AllowedAuthPostPaths)
+	if err != nil {
+		return Summary{}, fmt.Errorf("%w: %v", ErrInvalidLease, err)
+	}
 
 	incPaths := normalizePatterns(req.IncludePaths)
 	if len(incPaths) == 0 {
@@ -265,8 +271,9 @@ func (s *Store) Register(req RegisterRequest) (Summary, error) {
 		allowedHosts:        hosts,
 		includePaths:        incPaths,
 		excludePaths:        excPaths,
-		allowedMethods:      methods,
-		AllowActiveScan:     req.AllowActiveScan,
+		allowedMethods:       methods,
+		allowedAuthPostPaths: authPostPaths,
+		AllowActiveScan:      req.AllowActiveScan,
 		MaxRequestsPerSec:   rps,
 		ExpiresAt:           now.Add(ttl),
 		tokens:              float64(rps),
@@ -395,7 +402,18 @@ func (s *Store) CheckHTTPRequest(entry *Entry, method string, targetURL *url.URL
 	}
 	upperMethod := strings.ToUpper(strings.TrimSpace(method))
 	if _, allowed := entry.allowedMethods[upperMethod]; !allowed {
-		return ssrf.CanonicalTarget{}, fmt.Errorf("%w: HTTP method %q not in scope allowed_methods", ErrForbidden, upperMethod)
+		authPostAllowed := false
+		if upperMethod == "POST" && len(entry.allowedAuthPostPaths) > 0 {
+			if targetURL.RawPath == "" || targetURL.RawPath == targetURL.Path {
+				canonPath := path.Clean(targetURL.Path)
+				if canonPath != "." && !strings.Contains(targetURL.Path, "..") {
+					_, authPostAllowed = entry.allowedAuthPostPaths[canonPath]
+				}
+			}
+		}
+		if !authPostAllowed {
+			return ssrf.CanonicalTarget{}, fmt.Errorf("%w: HTTP method %q not in scope allowed_methods", ErrForbidden, upperMethod)
+		}
 	}
 
 	canon, err := ssrf.ValidateWebsiteURL(targetURL.String(), s.policy, entry.IsPrivateLab, entry.PrivateLabEndpoints)
@@ -607,6 +625,31 @@ func parseAllowedHosts(raw []string, policy ssrf.IPPolicy, isPrivateLab bool, la
 		}
 	}
 	return out, rawOut, nil
+}
+
+func parseAllowedAuthPostPaths(raw []string) (map[string]struct{}, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 6 {
+		return nil, errors.New("allowed_auth_post_paths exceeds maximum of 6 paths")
+	}
+	out := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		p := strings.TrimSpace(item)
+		if p == "" || !strings.HasPrefix(p, "/") || len(p) > 128 {
+			return nil, fmt.Errorf("invalid allowed_auth_post_path %q", item)
+		}
+		if strings.ContainsAny(p, "*?#\\ \t\r\n") || strings.Contains(p, "..") || strings.Contains(p, "//") {
+			return nil, fmt.Errorf("forbidden characters in allowed_auth_post_path %q", item)
+		}
+		cleaned := path.Clean(p)
+		if cleaned == "/" || cleaned == "." || cleaned != p {
+			return nil, fmt.Errorf("allowed_auth_post_path %q must be an exact non-root canonical path", item)
+		}
+		out[cleaned] = struct{}{}
+	}
+	return out, nil
 }
 
 func parseAllowedMethods(raw []string) (map[string]struct{}, []string, error) {

@@ -85,6 +85,23 @@ func WithCheckTimeoutForTest(d time.Duration) ServiceOption {
 	}
 }
 
+// WithLocalHTTPTimeout configures the HTTP client request timeout for local AI adapters
+// (e.g. Ollama cold-load, model switching, and inference), clamped defensively to [1s, 120s].
+func WithLocalHTTPTimeout(d time.Duration) ServiceOption {
+	return func(s *Service) {
+		if d <= 0 {
+			return
+		}
+		if d < time.Second {
+			d = time.Second
+		}
+		if d > 120*time.Second {
+			d = 120 * time.Second
+		}
+		s.localHTTPTimeout = d
+	}
+}
+
 // Service coordinates per-user BYOAI configuration CRUD, vault encryption, real connection checks,
 // and per-user Model Router execution.
 type Service struct {
@@ -101,6 +118,7 @@ type Service struct {
 	cloudAllowedHosts []string
 	cloudDoerOverride orch.HTTPDoer
 	checkTimeout      time.Duration
+	localHTTPTimeout  time.Duration
 	router            *router.Router
 }
 
@@ -859,15 +877,35 @@ func (s *Service) buildAdapterForRouter(cfg orch.Config) (orch.Provider, error) 
 	return s.buildAdapter(cfg.ProviderType == orch.ProviderLocal, cfg)
 }
 
+// IsLocalSelection reports whether the first eligible provider candidate for principal+sel
+// is a local AI provider (without invoking the provider or decrypting secrets).
+func (s *Service) IsLocalSelection(ctx context.Context, principal Principal, sel router.Selection) (bool, bool) {
+	if s == nil || s.router == nil || strings.TrimSpace(principal.UserID) == "" {
+		return false, false
+	}
+	cands, err := s.router.Candidates(ctx, router.Caller{
+		UserID:  principal.UserID,
+		IsOwner: principal.IsOwner,
+	}, sel)
+	if err != nil || len(cands) == 0 {
+		return false, false
+	}
+	return cands[0].ProviderType == orch.ProviderLocal || orch.IsLocalKind(cands[0].AdapterKind), true
+}
+
 func (s *Service) buildAdapter(allowLocal bool, cfg orch.Config) (orch.Provider, error) {
 	if cfg.ProviderType == orch.ProviderLocal || orch.IsLocalKind(cfg.AdapterKind) {
 		if !allowLocal {
 			return nil, ErrLocalAIForbidden
 		}
+		localTimeout := s.localHTTPTimeout
+		if localTimeout <= 0 {
+			localTimeout = adapterHTTPTimeout
+		}
 		localClient, err := ssrf.NewLocalAIHTTPClient(ssrf.LocalAIClientConfig{
 			Policy:         s.localAIPolicy,
 			Resolver:       s.resolver,
-			RequestTimeout: adapterHTTPTimeout,
+			RequestTimeout: localTimeout,
 		})
 		if err != nil {
 			return nil, &orch.ProviderError{Status: orch.StatusConfigInvalid, Message: "failed to initialize local AI HTTP client"}

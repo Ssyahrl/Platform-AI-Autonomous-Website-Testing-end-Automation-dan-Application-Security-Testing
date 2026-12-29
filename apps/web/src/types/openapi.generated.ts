@@ -1475,6 +1475,281 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/explorations/{explorationId}/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get comprehensive discovery inventory overview for an exploration (read-only)
+         * @description Returns generation metadata, partial state, budget stats, warnings, target counts, and optional final receipt metadata without exposing internal storage paths.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    explorationId: components["parameters"]["ExplorationId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Exploration inventory overview */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["InventoryOverview"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/explorations/{explorationId}/inventory/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        /** List discovered pages for an exploration target (read-only) */
+        get: {
+            parameters: {
+                query?: {
+                    scope_status?: "IN_SCOPE" | "OUT_OF_SCOPE";
+                    inspection_status?: "COMPLETED" | "PARTIAL" | "INACCESSIBLE" | "SKIPPED_OUT_OF_SCOPE";
+                    discovery_status?: "ACTIVE" | "STALE" | "ARCHIVED";
+                    search?: string;
+                    page?: components["parameters"]["PageParam"];
+                    limit?: components["parameters"]["LimitParam"];
+                };
+                header?: never;
+                path: {
+                    explorationId: components["parameters"]["ExplorationId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated list of discovered pages */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PaginatedDiscoveredPages"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/explorations/{explorationId}/inventory/elements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        /** List discovered interactive elements for an exploration target (read-only) */
+        get: {
+            parameters: {
+                query?: {
+                    page_id?: string;
+                    scope_status?: "IN_SCOPE" | "OUT_OF_SCOPE";
+                    discovery_status?: "ACTIVE" | "STALE" | "ARCHIVED";
+                    disposition_status?: "PENDING" | "HAS_TEST_CASE" | "BLOCKED" | "INACCESSIBLE" | "SKIPPED_WITH_REASON";
+                    identity_confidence?: "STABLE" | "FALLBACK_ORDINAL" | "AMBIGUOUS";
+                    element_type?: string;
+                    search?: string;
+                    page?: components["parameters"]["PageParam"];
+                    limit?: components["parameters"]["LimitParam"];
+                };
+                header?: never;
+                path: {
+                    explorationId: components["parameters"]["ExplorationId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated list of interactive elements */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PaginatedInteractiveElements"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/explorations/{explorationId}/inventory/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        /** List test case to interactive element links for an exploration target (read-only) */
+        get: {
+            parameters: {
+                query?: {
+                    test_case_id?: string;
+                    interactive_element_id?: string;
+                    page?: components["parameters"]["PageParam"];
+                    limit?: components["parameters"]["LimitParam"];
+                };
+                header?: never;
+                path: {
+                    explorationId: components["parameters"]["ExplorationId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated list of test case element links */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PaginatedElementLinks"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/explorations/{explorationId}/inventory/receipt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get final inventory ingestion receipt and safe artifact metadata (read-only)
+         * @description Returns receipt digests and safe evidence metadata for the accepted exploration inventory artifact. Never exposes internal filesystem or storage paths.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    explorationId: components["parameters"]["ExplorationId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Inventory receipt and evidence metadata */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["InventoryReceiptInfo"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/explorations/{explorationId}/generate-test-cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate draft test cases from accepted exploration element inventory (QA Agent — API-01)
+         * @description **Exposure:** QA Engineer (`cookieAuth` or `bearerAuth`, strict project ownership).
+         *     **Implementation status:** Contract-only (`E7-T03-2`); handler and QA Agent runtime scheduled in `E7-T03-4`/`E7-T03-5`.
+         *     Generates draft `ai_suggested` test cases (`Positive`, `Negative`, `Boundary`, `Edge Case`) linked via
+         *     `test_case_element_links` exclusively to real `ACTIVE` + `IN_SCOPE` `interactive_elements` from an accepted
+         *     exploration inventory receipt. Never fabricates selectors or `element_uid` values, never creates `test_case_executions`,
+         *     never writes `autonomous_turns`, and never auto-approves plans. Persists planning metadata in `ai_sessions` + `ai_messages` (`00008`).
+         */
+        post: operations["generateExplorationTestCases"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/features/{featureId}": {
         parameters: {
             query?: never;
@@ -3288,6 +3563,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/executions/{executionId}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List paginated autonomous execution turns ordered strictly by seq ASC (read-only)
+         * @description **Exposure:** QA Engineer (`cookieAuth` or `bearerAuth`, strict project ownership).
+         *     **Implementation status:** Contract-only (`E7-T03-2`); handler scheduled in `E7-T03-5` over `PGAutonomousTurnStore` (`00015`).
+         *     Returns strictly sanitized autonomous browser execution turns backed by PostgreSQL (`autonomous_turns`).
+         *     Planning/analysis interactions remain in `ai_sessions` + `ai_messages` (`00008`).
+         *     Never exposes plaintext credentials, Vault `value_ref`/values, internal filesystem paths, or `container_id`.
+         *     Sequences are monotonic per `(execution_job_id, attempt_number)`. `attempt_number` (`1..2`) represents
+         *     zero-contact execution retry ONLY — never LLM retry, tool retry, or replan.
+         */
+        get: operations["listExecutionTurns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executions/{executionId}/turns/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get startup reconciliation and crash-recovery status for an execution's autonomous turns (read-only)
+         * @description **Exposure:** QA Engineer (`cookieAuth` or `bearerAuth`, strict project ownership).
+         *     **Implementation status:** Contract-only (`E7-T03-2`); backed by `StagedTurnChannel.ReconcileStartup` (`E7-T03-1`).
+         *     Reports authoritative PostgreSQL cursor state, interrupted `CMD_ISSUED` turns closed as `INCOMPLETE_TURN`,
+         *     orphan command divergence (`IPC_LEDGER_DIVERGENCE`), mirror rebuild status, and sequences permanently locked
+         *     against replay. Never triggers recovery mutations or advances `last_acked_obs_seq` on read.
+         */
+        get: operations["getExecutionTurnRecovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executions/{executionId}/turns/{seq}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get detail for a single autonomous execution turn (read-only)
+         * @description **Exposure:** QA Engineer (`cookieAuth` or `bearerAuth`, strict project ownership).
+         *     **Implementation status:** Contract-only (`E7-T03-2`); handler scheduled in `E7-T03-5`.
+         *     Returns full redacted observation summary, AI decision metadata, command status (without plaintext secrets),
+         *     verification outcome with same-project evidence references, replan/retry lineage, and failure/recovery details.
+         */
+        get: operations["getExecutionTurn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/defects": {
         parameters: {
             query?: never;
@@ -3505,6 +3861,62 @@ export interface paths {
         };
         trace?: never;
     };
+    "/projects/{projectId}/unified-security-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** List unified dynamic and source-audit security findings with latest E7-T04-2A verification summary */
+        get: {
+            parameters: {
+                query?: {
+                    severity?: string;
+                    tool?: string;
+                    category?: string;
+                    verification_status?: "CONFIRMED" | "POTENTIAL" | "NOT_REPRODUCIBLE" | "BLOCKED" | "NOT_TESTED";
+                    status?: string;
+                    execution_result_id?: string;
+                    search?: string;
+                    sort_by?: "created_at" | "severity" | "tool" | "status" | "title" | "verification_status";
+                    sort_dir?: "ASC" | "DESC";
+                    page?: components["parameters"]["PageParam"];
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated unified security findings with aggregate summary and latest verification state */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UnifiedSecurityFindingsResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectId}/security-findings": {
         parameters: {
             query?: never;
@@ -3686,6 +4098,400 @@ export interface paths {
                 409: components["responses"]["Conflict409"];
             };
         };
+        trace?: never;
+    };
+    "/security-findings/{findingId}/verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        /** Get latest append-only vulnerability intelligence verification record for a dynamic security finding */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Latest verification state (latest is null if never verified) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FindingVerificationLatestResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/verification/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        /** List append-only verification history for a dynamic security finding (newest sequence first) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Append-only verification history */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FindingVerificationHistoryResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/verify-identifiers": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional idempotency key matching ^[A-Za-z0-9._:-]+$ (1..128 chars). Duplicate keys return 200 with idempotent=true without re-invoking the AI provider. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run on-demand AI identifier verification (AI_REVERIFY) for a dynamic security finding without modifying raw scanner evidence or confirming vulnerabilities */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    /** @description Optional idempotency key matching ^[A-Za-z0-9._:-]+$ (1..128 chars). Duplicate keys return 200 with idempotent=true without re-invoking the AI provider. */
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["VerifyIdentifiersRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of an existing verification record */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New append-only AI_REVERIFY record persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run AI SecurityAgent triage on a dynamic security finding (never confirms vulnerabilities) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AITriageRequest"];
+                };
+            };
+            responses: {
+                /** @description Grounded SecurityAgent triage result (may indicate degraded_mode) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": Record<string, never>;
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/validate-evidence": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Stage 3 Proof-of-Impact evidence validation for a dynamic security finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ValidateEvidenceRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 3 verification record */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidateEvidenceResponse"];
+                    };
+                };
+                /** @description New Stage 3 verification record persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidateEvidenceResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Stage 4 human confirmation for a dynamic security finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HumanConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 4 confirmation */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New Stage 4 confirmation persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/security-findings/{findingId}/status-override": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SecurityFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record authorized Stage 4 human status override for a dynamic security finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SecurityFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["StatusOverrideRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 4 status override */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New Stage 4 status override persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/projects/{projectId}/source-audit-findings": {
@@ -3871,6 +4677,400 @@ export interface paths {
                 409: components["responses"]["Conflict409"];
             };
         };
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        /** Get latest append-only vulnerability intelligence verification record for a source-audit finding */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Latest verification state (latest is null if never verified) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FindingVerificationLatestResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/verification/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        /** List append-only verification history for a source-audit finding (newest sequence first) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Append-only verification history */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FindingVerificationHistoryResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/verify-identifiers": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional idempotency key matching ^[A-Za-z0-9._:-]+$ (1..128 chars). Duplicate keys return 200 with idempotent=true without re-invoking the AI provider. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run on-demand AI identifier verification (AI_REVERIFY) for a source-audit finding without modifying raw scanner evidence or confirming vulnerabilities */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    /** @description Optional idempotency key matching ^[A-Za-z0-9._:-]+$ (1..128 chars). Duplicate keys return 200 with idempotent=true without re-invoking the AI provider. */
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["VerifyIdentifiersRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of an existing verification record */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New append-only AI_REVERIFY record persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run AI SourceAuditAgent review on a source-audit finding (confidential local-only default) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["AITriageRequest"];
+                };
+            };
+            responses: {
+                /** @description Grounded SourceAuditAgent review result (may indicate degraded_mode) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": Record<string, never>;
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/validate-evidence": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Stage 3 Proof-of-Impact evidence validation for a source-audit finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ValidateEvidenceRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 3 verification record */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidateEvidenceResponse"];
+                    };
+                };
+                /** @description New Stage 3 verification record persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidateEvidenceResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Stage 4 human confirmation for a source-audit finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HumanConfirmRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 4 confirmation */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New Stage 4 confirmation persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-audit-findings/{findingId}/status-override": {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                findingId: components["parameters"]["SourceAuditFindingId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record authorized Stage 4 human status override for a source-audit finding */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "Idempotency-Key"?: string;
+                };
+                path: {
+                    findingId: components["parameters"]["SourceAuditFindingId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["StatusOverrideRequest"];
+                };
+            };
+            responses: {
+                /** @description Idempotent replay of Stage 4 status override */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                /** @description New Stage 4 status override persisted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VerifyIdentifiersResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                409: components["responses"]["Conflict409"];
+                503: components["responses"]["ServiceUnavailable503"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/evidence/{evidenceId}/link": {
@@ -4183,6 +5383,123 @@ export interface paths {
                 422: components["responses"]["UnprocessableEntity422"];
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/executions/{executionId}/turns/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a validated worker observation for the next monotonic turn sequence (internal-only)
+         * @description **Exposure:** INTERNAL-ONLY (`workerBearerAuth` EdDSA-JWT bound to `execution_id`, `worker_id`,
+         *     `attempt_number`, and `verified_plan_hash`). Never exposed to browser/QA clients.
+         *     **Implementation status:** Contract-only (`E7-T03-2`); runtime IPC currently uses hardened filesystem staging (`ADR-017`).
+         *     Validates `schema_version="1.0"`, exact `execution_id`/`attempt_number` binding, payload ceiling (`<= 256 KiB`),
+         *     and strict monotonic `seq == last_acked_obs_seq + 1`. Duplicate/stale or out-of-order sequences fail closed with
+         *     `409 ERR_IPC_SEQUENCE_VIOLATION`. Observations with `observation_type="barrier"` (CAPTCHA/OTP/auth wall)
+         *     transition the preceding turn to `BLOCKED` without bypass.
+         */
+        post: operations["submitInternalTurnObservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/executions/{executionId}/turns/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Authorize and persist a single bounded tool command as CMD_ISSUED before delivery (internal-only)
+         * @description **Exposure:** INTERNAL-ONLY (`workerBearerAuth` / Control Plane Orchestrator boundary). Never exposed to browser/QA clients.
+         *     **Implementation status:** Contract-only (`E7-T03-2`); Core AI Orchestrator and HTTP wiring scheduled in `E7-T03-3`/`E7-T03-5`.
+         *     Enforces strict DB-first persistence ordering:
+         *     1. Re-verifies active approval, unexpired TTL, immutable `AutonomousEnvelope` (`plan_hash` 1.3), scope, quota, and monotonic `seq`.
+         *     2. Derives mutability strictly server-side — caller/LLM `is_mutating` is **never trusted**. `fill` (even with `method="GET"`),
+         *        `select`, non-navigation `press`, and unverified `click` are treated as mutating and blocked under `read_only`.
+         *        `authenticate` requires authorized `account_id`, symbolic `value_ref`, and MUST omit `value`.
+         *     3. Commits `CMD_ISSUED` to PostgreSQL **before** staging/delivering the command. If DB persistence fails,
+         *        no command is staged or delivered (`503`).
+         *     4. If staging fails after DB commit, transitions the turn to `FAILED` (`CMD_STAGE_WRITE_FAILED`, `replay_blocked=true`).
+         *     5. Rejects mutating tool retries and enforces `1 <= retry_of_seq < seq` for read-only idempotent retries (max 1 retry).
+         */
+        post: operations["issueInternalTurnCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/executions/{executionId}/turns/{seq}/command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Retrieve immutable command authorization status for a turn sequence (internal-only)
+         * @description **Exposure:** INTERNAL-ONLY (`workerBearerAuth`). Never exposed to browser/QA clients.
+         *     **Implementation status:** Contract-only (`E7-T03-2`).
+         *     Returns the authorized command metadata and current turn state for `(execution_id, attempt_number, seq)`
+         *     without returning plaintext credentials or raw Vault secrets.
+         */
+        get: operations["getInternalTurnCommand"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/executions/{executionId}/turns/{seq}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record tool execution result, verification outcome, evidence links, and terminal turn state (internal-only)
+         * @description **Exposure:** INTERNAL-ONLY (`workerBearerAuth`). Never exposed to browser/QA clients.
+         *     **Implementation status:** Contract-only (`E7-T03-2`).
+         *     Transitions a turn monotonically from `CMD_ISSUED` (or `OBSERVED` for pre-command stops/failures) to a
+         *     terminal state (`APPLIED`, `BLOCKED`, `ENVELOPE_STOP`, `FAILED`) with required `completed_at`.
+         *     Rejects backward regression from terminal states, rejects clearing `replay_blocked`, validates all
+         *     `evidence_ids` belong to the same project, and enforces bounded replan/retry counters.
+         *     Never mutates `test_case_executions` `PASS/FAIL` or expands `AutonomousEnvelope`.
+         */
+        post: operations["submitInternalTurnResult"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4647,6 +5964,660 @@ export interface paths {
                     };
                 };
                 401: components["responses"]["Unauthorized401"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List caller-owned read-only GitHub connections (credentials never returned) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Caller GitHub connections */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubConnectionListResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+            };
+        };
+        put?: never;
+        /** Connect and validate a read-only GitHub credential (fine-grained PAT or GitHub App installation) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateGitHubConnectionRequest"];
+                };
+            };
+            responses: {
+                /** @description GitHub connection validated and stored encrypted in Vault */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubConnection"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                409: components["responses"]["Conflict409"];
+                422: components["responses"]["UnprocessableEntity422"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        /** Get sanitized detail for an owned GitHub connection */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    connectionId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description GitHub connection detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubConnection"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-validate a stored GitHub credential read-only against GitHub API */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    connectionId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Updated GitHub connection status */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubConnection"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+                422: components["responses"]["UnprocessableEntity422"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disconnect or revoke a GitHub connection and wipe encrypted credentials */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    connectionId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        mode?: "disconnected" | "revoked";
+                    };
+                };
+            };
+            responses: {
+                /** @description Disconnected/revoked GitHub connection with wiped credentials */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubConnection"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/repositories": {
+        parameters: {
+            query?: {
+                page?: number;
+                per_page?: number;
+                visibility?: "all" | "public" | "private";
+                search?: string;
+            };
+            header?: never;
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        /** List GitHub repositories accessible by the authorized connection (read-only) */
+        get: {
+            parameters: {
+                query?: {
+                    page?: number;
+                    per_page?: number;
+                    visibility?: "all" | "public" | "private";
+                    search?: string;
+                };
+                header?: never;
+                path: {
+                    connectionId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated repository list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubRepositoryListResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+                429: components["responses"]["UnprocessableEntity422"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connectionId: string;
+                owner: string;
+                repo: string;
+            };
+            cookie?: never;
+        };
+        /** Retrieve read-only metadata for a specific authorized GitHub repository */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    connectionId: string;
+                    owner: string;
+                    repo: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Repository metadata */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubRepositoryMetadataResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}/tree": {
+        parameters: {
+            query?: {
+                ref?: string;
+                recursive?: boolean;
+                max_entries?: number;
+            };
+            header?: never;
+            path: {
+                connectionId: string;
+                owner: string;
+                repo: string;
+            };
+            cookie?: never;
+        };
+        /** Browse bounded read-only file tree of an authorized GitHub repository */
+        get: {
+            parameters: {
+                query?: {
+                    ref?: string;
+                    recursive?: boolean;
+                    max_entries?: number;
+                };
+                header?: never;
+                path: {
+                    connectionId: string;
+                    owner: string;
+                    repo: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Repository file tree */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubTreeResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github/connections/{connectionId}/repositories/{owner}/{repo}/contents": {
+        parameters: {
+            query: {
+                path: string;
+                ref?: string;
+            };
+            header?: never;
+            path: {
+                connectionId: string;
+                owner: string;
+                repo: string;
+            };
+            cookie?: never;
+        };
+        /** Preview bounded secret-redacted UTF-8 file content from an authorized GitHub repository (read-only) */
+        get: {
+            parameters: {
+                query: {
+                    path: string;
+                    ref?: string;
+                };
+                header?: never;
+                path: {
+                    connectionId: string;
+                    owner: string;
+                    repo: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redacted file content preview */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubContentResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                404: components["responses"]["NotFound404"];
+                422: components["responses"]["UnprocessableEntity422"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/github/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        /** List GitHub repositories associated with a SENTRIQ project */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Associated project GitHub repositories */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssociatedGitHubRepoListResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/github/repositories/associate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Associate an authorized GitHub repository with a SENTRIQ project (read-only) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AssociateGitHubRepoRequest"];
+                };
+            };
+            responses: {
+                /** @description Repository associated as a read-only github_repo target */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssociatedGitHubRepo"];
+                    };
+                };
+                400: components["responses"]["BadRequest400"];
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+                422: components["responses"]["UnprocessableEntity422"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/targets/{targetId}/github/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        /** Fetch live read-only GitHub metadata for a project target linked to a GitHub connection */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                    targetId: components["parameters"]["TargetId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Repository metadata */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubRepositoryMetadataResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/targets/{targetId}/github/tree": {
+        parameters: {
+            query?: {
+                ref?: string;
+                recursive?: boolean;
+                max_entries?: number;
+            };
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        /** Fetch read-only repository tree for a project target linked to a GitHub connection */
+        get: {
+            parameters: {
+                query?: {
+                    ref?: string;
+                    recursive?: boolean;
+                    max_entries?: number;
+                };
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                    targetId: components["parameters"]["TargetId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Repository tree */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubTreeResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectId}/targets/{targetId}/github/contents": {
+        parameters: {
+            query: {
+                path: string;
+                ref?: string;
+            };
+            header?: never;
+            path: {
+                projectId: components["parameters"]["ProjectId"];
+                targetId: components["parameters"]["TargetId"];
+            };
+            cookie?: never;
+        };
+        /** Fetch bounded redacted read-only file content for a project target linked to a GitHub connection */
+        get: {
+            parameters: {
+                query: {
+                    path: string;
+                    ref?: string;
+                };
+                header?: never;
+                path: {
+                    projectId: components["parameters"]["ProjectId"];
+                    targetId: components["parameters"]["TargetId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redacted file preview */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GitHubContentResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized401"];
+                403: components["responses"]["Forbidden403"];
+                409: components["responses"]["Conflict409"];
+                422: components["responses"]["UnprocessableEntity422"];
             };
         };
         put?: never;
@@ -6291,6 +8262,7 @@ export interface components {
             observation_summary: {
                 [key: string]: number;
             };
+            inventory?: components["schemas"]["InventoryOverview"];
         };
         ExplorationObservation: {
             /** Format: uuid */
@@ -6319,6 +8291,816 @@ export interface components {
         PaginatedExplorationObservations: {
             items: components["schemas"]["ExplorationObservation"][];
             pagination: components["schemas"]["PaginationMeta"];
+        };
+        InventoryReceiptInfo: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            exploration_id: string;
+            inventory_generation: number;
+            worker_raw_digest: string;
+            server_stored_redacted_digest: string;
+            /** Format: uuid */
+            evidence_id: string;
+            evidence_type: string;
+            file_name: string;
+            mime_type: string;
+            size_bytes: number;
+            sha256_digest: string;
+            /** Format: date-time */
+            accepted_at: string;
+        };
+        InventoryOverview: {
+            /** Format: uuid */
+            exploration_id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            target_id: string;
+            inventory_generation: number;
+            is_partial: boolean;
+            partial_reason_code: string | null;
+            partial_reason_detail: string | null;
+            budget_stats: {
+                [key: string]: unknown;
+            };
+            warnings: string[];
+            pages_count: number;
+            elements_count: number;
+            stale_elements_count: number;
+            out_of_scope_elements_count: number;
+            receipt: components["schemas"]["InventoryReceiptInfo"] | null;
+        };
+        DiscoveredPage: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            target_id: string;
+            canonical_url: string;
+            raw_url_redacted: string;
+            state_hash: string;
+            auth_context: string;
+            page_title: string;
+            http_status: number | null;
+            /** @enum {string} */
+            inspection_status: "COMPLETED" | "PARTIAL" | "INACCESSIBLE" | "SKIPPED_OUT_OF_SCOPE";
+            /** @enum {string} */
+            scope_status: "IN_SCOPE" | "OUT_OF_SCOPE";
+            out_of_scope_reason_code: string | null;
+            out_of_scope_reason: string | null;
+            /** @enum {string} */
+            discovery_status: "ACTIVE" | "STALE" | "ARCHIVED";
+            is_partial: boolean;
+            partial_reason_code: string | null;
+            partial_reason_detail: string | null;
+            last_accepted_generation: number;
+            /** Format: date-time */
+            last_seen_at: string;
+        };
+        InteractiveElement: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            page_id: string;
+            element_uid: string;
+            element_type: string;
+            accessible_name: string;
+            locator_strategy: string;
+            locator_fallbacks: string[];
+            /** @enum {string} */
+            anchor_source: "domain_key" | "test_id" | "stable_id" | "form_name" | "accessible_name" | "canonical_href" | "structural_fallback";
+            /** @enum {string} */
+            identity_confidence: "STABLE" | "FALLBACK_ORDINAL" | "AMBIGUOUS";
+            /** @enum {string} */
+            discovery_source: "dom" | "ax_tree" | "both";
+            parent_component: string;
+            frame_path: string;
+            shadow_host_chain: string;
+            auth_context: string;
+            associated_journey: string;
+            is_visible: boolean;
+            is_enabled: boolean;
+            /** @enum {string} */
+            interaction_risk: "read_only" | "safe_ui_expand" | "form_mutation" | "destructive" | "external_nav" | "auth_barrier" | "get_mutation_suspected";
+            /** @enum {string} */
+            scope_status: "IN_SCOPE" | "OUT_OF_SCOPE";
+            out_of_scope_reason_code: string | null;
+            out_of_scope_reason: string | null;
+            /** @enum {string} */
+            discovery_status: "ACTIVE" | "STALE" | "ARCHIVED";
+            /** @enum {string} */
+            disposition_status: "PENDING" | "HAS_TEST_CASE" | "BLOCKED" | "INACCESSIBLE" | "SKIPPED_WITH_REASON";
+            disposition_reason_code: string | null;
+            disposition_reason_detail: string | null;
+            /** Format: uuid */
+            evidence_id: string | null;
+            /** Format: date-time */
+            last_seen_at: string;
+        };
+        ElementLink: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            test_case_id: string;
+            test_case_code: string;
+            test_case_title: string;
+            /** @enum {string} */
+            classification: "Positive" | "Negative" | "Boundary" | "Edge Case";
+            /** Format: uuid */
+            interactive_element_id: string;
+            element_uid: string;
+            element_type: string;
+            accessible_name: string;
+            /** @enum {string} */
+            disposition_status: "PENDING" | "HAS_TEST_CASE" | "BLOCKED" | "INACCESSIBLE" | "SKIPPED_WITH_REASON";
+            /** @enum {string} */
+            link_source: "manual" | "qa_agent" | "explorer";
+            /** Format: date-time */
+            created_at: string;
+        };
+        PaginatedDiscoveredPages: {
+            items: components["schemas"]["DiscoveredPage"][];
+            pagination: components["schemas"]["PaginationMeta"];
+        };
+        PaginatedInteractiveElements: {
+            items: components["schemas"]["InteractiveElement"][];
+            pagination: components["schemas"]["PaginationMeta"];
+        };
+        PaginatedElementLinks: {
+            items: components["schemas"]["ElementLink"][];
+            pagination: components["schemas"]["PaginationMeta"];
+        };
+        /**
+         * @description Durable ADR-017 autonomous_turns state machine aligned with `execution.TurnState` and migration `00015`.
+         * @enum {string}
+         */
+        TurnState: "OBSERVED" | "CMD_ISSUED" | "APPLIED" | "BLOCKED" | "ENVELOPE_STOP" | "FAILED";
+        /**
+         * @description Strictly scoped to E7-T03 agents (`00015` CHECK constraint). E8/E9/E10 agents are added in later epics.
+         * @enum {string}
+         */
+        AutonomousAgentName: "orchestrator" | "qa_agent" | "automation_agent";
+        /**
+         * @description Closed allowlist of ADR-017 tool actions aligned with `turn_ipc.go` and `ipc.ts`.
+         * @enum {string}
+         */
+        TurnCommandAction: "goto" | "click" | "fill" | "select" | "press" | "expand_ui" | "assert" | "capture_state" | "authenticate" | "stop";
+        /**
+         * @description Observation types emitted by autonomous workers (`obs_<seq>.json`).
+         * @enum {string}
+         */
+        TurnObservationType: "ready" | "action_result" | "barrier" | "completed" | "error";
+        /**
+         * @description Verification classification recorded after checking worker feedback against expected turn state.
+         * @enum {string}
+         */
+        TurnVerificationStatus: "VERIFIED" | "RETRYABLE_MISMATCH" | "ENVELOPE_REJECTED" | "BARRIER_BLOCKED" | "FAILED";
+        /**
+         * @description Stable machine error codes returned for ADR-016 / ADR-017 validation and anti-replay failures.
+         * @enum {string}
+         */
+        TurnIPCErrorCode: "ERR_IPC_SEQUENCE_VIOLATION" | "ERR_IPC_QUOTA_EXCEEDED" | "ERR_IPC_REPLAY_FORBIDDEN" | "ERR_IPC_TURN_TIMEOUT" | "ERR_IPC_SECURITY_VIOLATION" | "ERR_IPC_INVALID_PAYLOAD" | "ENVELOPE_EXPANSION_REQUIRES_APPROVAL";
+        /** @description Strictly sanitized AI reasoning and provider metadata (never includes prompts, API keys, or secrets). */
+        AIDecisionMetadata: {
+            /** Format: uuid */
+            session_id?: string | null;
+            agent_name: components["schemas"]["AutonomousAgentName"];
+            thought_summary_redacted?: string;
+            provider_used?: string | null;
+            model_used?: string | null;
+            /** @description Transient LLM retry counter within a single Think step (independent of `attempt_number` and `seq`). */
+            llm_attempts: number;
+            tokens_in: number;
+            tokens_out: number;
+        };
+        /** @description Bounded replan, repeat-state, and read-only tool retry lineage (never mutates `attempt_number`). */
+        TurnReplanMetadata: {
+            reasoning_step: number;
+            replan_count: number;
+            repeat_state_count: number;
+            /** @description Always `0` for mutating actions; max `1` for idempotent read-only actions using a new `seq`. */
+            tool_retry_count: number;
+            /** @description Previous sequence retried (enforced `1 <= retry_of_seq < seq` by migration `00015`). */
+            retry_of_seq?: number | null;
+        };
+        TurnVerificationSummary: {
+            verification_status?: components["schemas"]["TurnVerificationStatus"] | null;
+            /** @description Same-project evidence artifact IDs supporting the turn outcome. */
+            referenced_evidence_ids: string[];
+        };
+        /** @description Sanitized summary row aligned with PostgreSQL `autonomous_turns` (`00015`) and `execution.TurnRecord`. */
+        AutonomousTurn: {
+            seq: number;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            execution_job_id: string;
+            attempt_number: number;
+            /** Format: uuid */
+            session_id?: string | null;
+            agent_name: components["schemas"]["AutonomousAgentName"];
+            state: components["schemas"]["TurnState"];
+            /** @description Documented values include `INCOMPLETE_TURN`, `CMD_STAGE_WRITE_FAILED`, `IPC_LEDGER_DIVERGENCE`, `ENVELOPE_EXPANSION_REQUIRES_APPROVAL`, `CANCELLED`, `BUDGET_EXHAUSTED`, `REPEAT_STATE_LIMIT`, `BARRIER_BLOCKED`. */
+            termination_reason?: string | null;
+            replay_blocked: boolean;
+            obs_seq?: number | null;
+            obs_sha256?: components["schemas"]["SHA256Hex"] | null;
+            observed_url_redacted?: string;
+            turn_state_hash?: components["schemas"]["SHA256Hex"] | null;
+            cmd_seq?: number | null;
+            cmd_action?: components["schemas"]["TurnCommandAction"] | null;
+            cmd_target_redacted?: string;
+            cmd_is_mutating: boolean;
+            reasoning_step: number;
+            replan_count: number;
+            repeat_state_count: number;
+            llm_attempts: number;
+            tool_retry_count: number;
+            retry_of_seq?: number | null;
+            thought_summary_redacted?: string;
+            verification_status?: components["schemas"]["TurnVerificationStatus"] | null;
+            provider_used?: string | null;
+            model_used?: string | null;
+            tokens_in: number;
+            tokens_out: number;
+            /** Format: date-time */
+            observed_at?: string | null;
+            /** Format: date-time */
+            cmd_issued_at?: string | null;
+            /** Format: date-time */
+            completed_at?: string | null;
+        };
+        AutonomousTurnDetail: components["schemas"]["AutonomousTurn"] & {
+            ai_decision: components["schemas"]["AIDecisionMetadata"];
+            replan: components["schemas"]["TurnReplanMetadata"];
+            verification: components["schemas"]["TurnVerificationSummary"];
+        };
+        /** @description Read-only reconciliation snapshot aligned with `execution.RecoveryReport` (`ReconcileStartup`). */
+        AutonomousTurnRecoveryStatus: {
+            /** Format: uuid */
+            execution_job_id: string;
+            attempt_number: number;
+            last_obs_seq: number;
+            last_cmd_seq: number;
+            incomplete_turns_found: number;
+            orphan_commands_found: number[];
+            invalid_obs_files: string[];
+            valid_unacked_obs_seqs: number[];
+            replay_blocked_seqs: number[];
+            ledger_rebuilt_from_db: boolean;
+            divergence_detected: boolean;
+            transitioned_failed: boolean;
+            termination_reason?: string | null;
+        };
+        AutonomousTurnsSummary: {
+            total_turns: number;
+            replay_blocked_count: number;
+            total_tokens_in: number;
+            total_tokens_out: number;
+            max_replan_count: number;
+            by_state: {
+                [key: string]: number;
+            };
+        };
+        PaginatedAutonomousTurns: {
+            /** Format: uuid */
+            execution_job_id: string;
+            attempt_number: number;
+            items: components["schemas"]["AutonomousTurn"][];
+            summary: components["schemas"]["AutonomousTurnsSummary"];
+            pagination: components["schemas"]["PaginationMeta"];
+        };
+        /** @description Internal-only payload aligned strictly with `execution.TurnObservation` (`turn_ipc.go`). Max serialized size 256 KiB. */
+        SubmitTurnObservationRequest: {
+            /** @constant */
+            schema_version: "1.0";
+            /** Format: uuid */
+            execution_id: string;
+            attempt_number: number;
+            seq: number;
+            observed_url: string;
+            page_title?: string;
+            turn_state_hash: components["schemas"]["SHA256Hex"];
+            observation_type: components["schemas"]["TurnObservationType"];
+            summary?: string;
+            dom_summary?: {
+                [key: string]: unknown;
+            };
+            ax_summary?: unknown[];
+            last_action_status?: string;
+            pages_visited?: number;
+            replan_count?: number;
+            repeat_state_count?: number;
+            /** Format: date-time */
+            observed_at: string;
+        };
+        AutonomousTurnAckResponse: {
+            /** Format: uuid */
+            execution_id: string;
+            attempt_number: number;
+            seq: number;
+            obs_sha256: components["schemas"]["SHA256Hex"];
+            state: components["schemas"]["TurnState"];
+            last_acked_obs_seq: number;
+        };
+        /**
+         * @description Internal-only payload aligned with `execution.TurnCommand` (`turn_ipc.go`). Max serialized size 64 KiB.
+         *     Caller-supplied `is_mutating` is informational only; Control Plane and worker independently derive mutability
+         *     from the verified immutable `AutonomousEnvelope`. For `authenticate`, `account_id` MUST belong to
+         *     `authorized_account_ids`, `value_ref` MUST be a symbolic Vault reference, and plaintext `value` MUST be omitted.
+         */
+        IssueTurnCommandRequest: {
+            /** @constant */
+            schema_version: "1.0";
+            /** Format: uuid */
+            execution_id: string;
+            attempt_number: number;
+            seq: number;
+            expected_obs_seq: number;
+            action: components["schemas"]["TurnCommandAction"];
+            target?: string;
+            target_url?: string;
+            /** @enum {string} */
+            method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
+            /** @description Ignored for policy authorization; server derives mutability from action, target risk, and verified envelope. */
+            is_mutating?: boolean;
+            /** @description Symbolic Vault reference only (required for `authenticate`; never plaintext secret). */
+            value_ref?: string;
+            /** @description Optional non-secret test input for non-auth form actions. Strictly forbidden when `action=authenticate`. */
+            value?: unknown;
+            /**
+             * Format: uuid
+             * @description Required for `authenticate`; MUST be listed in verified `autonomous_envelope.authorized_account_ids`.
+             */
+            account_id?: string;
+            stop_reason?: string;
+            max_action_time_seconds?: number;
+            /** @default 0 */
+            tool_retry_count: number;
+            /** @description Required when `tool_retry_count=1`; must satisfy `1 <= retry_of_seq < seq` and target action must be read-only. */
+            retry_of_seq?: number | null;
+            ai_decision?: components["schemas"]["AIDecisionMetadata"];
+            /** Format: date-time */
+            issued_at: string;
+        };
+        /** @description Sanitized command authorization status returned to internal orchestrator/worker (never exposes plaintext secrets). */
+        AutonomousTurnCommandResponse: {
+            /** Format: uuid */
+            execution_id: string;
+            attempt_number: number;
+            seq: number;
+            expected_obs_seq: number;
+            action: components["schemas"]["TurnCommandAction"];
+            cmd_target_redacted?: string;
+            cmd_is_mutating: boolean;
+            state: components["schemas"]["TurnState"];
+            termination_reason?: string | null;
+            replay_blocked: boolean;
+            last_issued_cmd_seq: number;
+            max_action_time_seconds?: number;
+            /** Format: date-time */
+            cmd_issued_at?: string | null;
+        };
+        /** @description Internal-only submission of tool execution outcome, verification status, evidence references, and replan counters. */
+        SubmitTurnResultRequest: {
+            /** Format: uuid */
+            execution_id: string;
+            attempt_number: number;
+            /** @enum {string} */
+            state: "APPLIED" | "BLOCKED" | "ENVELOPE_STOP" | "FAILED";
+            verification_status: components["schemas"]["TurnVerificationStatus"];
+            termination_reason?: string | null;
+            replay_blocked?: boolean;
+            referenced_evidence_ids?: string[];
+            replan_count?: number;
+            repeat_state_count?: number;
+            thought_summary_redacted?: string;
+            /** Format: date-time */
+            completed_at: string;
+        };
+        SubmitTurnResultResponse: {
+            turn: components["schemas"]["AutonomousTurnDetail"];
+            replay_blocked: boolean;
+        };
+        GenerateTestCasesRequest: {
+            objective?: string;
+            /**
+             * @default standard
+             * @enum {string}
+             */
+            preferred_privacy: "standard" | "local_only";
+            classifications?: ("Positive" | "Negative" | "Boundary" | "Edge Case")[];
+            /** @default 50 */
+            max_test_cases: number;
+        };
+        GenerateTestCasesResponse: {
+            /** Format: uuid */
+            session_id: string;
+            /** Format: uuid */
+            exploration_id: string;
+            generated_count: number;
+            linked_elements_count: number;
+            /** @description Remaining `ACTIVE & IN_SCOPE` elements with `disposition_status=PENDING` (must be `0` for full sign-off). */
+            pending_in_scope_count: number;
+            created_test_case_ids: string[];
+            classifications_summary?: {
+                [key: string]: number;
+            };
+            routing_info: {
+                provider: string;
+                model: string;
+                degraded_mode: boolean;
+            };
+        };
+        /** @enum {string} */
+        DetectionStageStatus: "DETECTED";
+        /** @enum {string} */
+        AIVerificationStageStatus: "PENDING" | "VERIFIED" | "NEEDS_VALIDATION" | "CONFLICTING" | "REJECTED_HALLUCINATION" | "UNMAPPED" | "DEGRADED_FALLBACK" | "SKIPPED_NO_MODEL";
+        /** @enum {string} */
+        EvidenceValidationStageStatus: "NOT_VALIDATED" | "INSUFFICIENT_EVIDENCE" | "PARTIAL_EVIDENCE" | "EVIDENCE_VALIDATED";
+        /** @enum {string} */
+        ConfirmationStageStatus: "POTENTIAL" | "UNCONFIRMED" | "CONFIRMED" | "INCONCLUSIVE" | "FALSE_POSITIVE";
+        /** @enum {string} */
+        FindingMappingStatus: "UNMAPPED" | "MAPPED_DETERMINISTIC" | "NEEDS_VALIDATION" | "CONFLICTING_TAXONOMY" | "INVALID_IDENTIFIER" | "FALSE_POSITIVE";
+        /** @enum {string} */
+        DigestIntegrityStatus: "MATCH" | "MISMATCH" | "UNKNOWN_VERSION";
+        /** @enum {string} */
+        VerificationRecordKind: "INITIAL_INGEST" | "AI_REVERIFY" | "EVIDENCE_VALIDATION" | "HUMAN_CONFIRMATION" | "STATUS_OVERRIDE";
+        IdentifierProvenance: {
+            /** @description Origin of the identifier (scanner, vulnintel_registry, or ai_verified). */
+            source: string;
+            /** @enum {string} */
+            framework: "OWASP_TOP10" | "OWASP_API_TOP10" | "OWASP_WSTG" | "OWASP_ASVS" | "CWE" | "CVE" | "CAPEC" | "MITRE_ATTACK" | "CLOUD_SECURITY" | "NETWORK_SECURITY";
+            identifier: string;
+            /** @enum {string} */
+            relation: "WEAKNESS_CLASS" | "INSTANCE_CVE" | "ATTACK_PATTERN" | "ADVERSARY_TECHNIQUE" | "RISK_CATEGORY" | "TESTING_GUIDE" | "VERIFICATION_REQ" | "CLOUD_CONTROL" | "NETWORK_CONTROL" | "UNMAPPED";
+            /** @enum {string} */
+            review_status: "VERIFIED" | "REVIEW_REQUIRED" | "UNMAPPED";
+            verified_by_registry: boolean;
+            valid_syntax: boolean;
+            reason?: string;
+        };
+        /** @description Append-only E7-T04-2A verification record. Never contains raw LLM prompts, API keys, or decrypted secrets. */
+        FindingVerificationRecord: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** @enum {string} */
+            source_table: "security_findings" | "source_audit_findings";
+            /** Format: uuid */
+            finding_id: string;
+            verification_seq: number;
+            prior_verification_seq: number | null;
+            record_kind: components["schemas"]["VerificationRecordKind"];
+            raw_finding_digest_version: string;
+            raw_finding_digest: components["schemas"]["SHA256Hex"];
+            raw_finding_integrity?: components["schemas"]["DigestIntegrityStatus"];
+            taxonomy_version: string;
+            registry_vulnerability_id: string | null;
+            registry_matched: boolean;
+            registry_domain: string | null;
+            mapping_status: components["schemas"]["FindingMappingStatus"];
+            detection_status: components["schemas"]["DetectionStageStatus"];
+            ai_verification_status: components["schemas"]["AIVerificationStageStatus"];
+            evidence_validation_status: components["schemas"]["EvidenceValidationStageStatus"];
+            confirmation_status: components["schemas"]["ConfirmationStageStatus"];
+            evidence_refs: string[];
+            mapped_identifiers: components["schemas"]["IdentifierProvenance"][];
+            invalid_identifiers: components["schemas"]["IdentifierProvenance"][];
+            taxonomy_conflicts: string[];
+            demonstrated_impact: string | null;
+            ai_schema_version: string | null;
+            ai_prompt_version: string | null;
+            /** @enum {string|null} */
+            ai_verdict: "ACCEPT" | "REJECT" | "NEEDS_VALIDATION" | "UNMAPPED" | "CONFLICTING" | null;
+            ai_accepted_identifiers: string[];
+            ai_rejected_identifiers: string[];
+            ai_taxonomy_matches: boolean | null;
+            /** @enum {string|null} */
+            ai_confidence: "High" | "Medium" | "Low" | "Insufficient" | null;
+            ai_confidence_score: number | null;
+            ai_rationale_redacted: string | null;
+            deterministic_fallback: boolean;
+            ai_fallback_reason: string | null;
+            ai_provider_used: string | null;
+            ai_model_used: string | null;
+            ai_tokens_in: number;
+            ai_tokens_out: number;
+            ai_attempts: number;
+            verification_actor: string;
+            /** Format: uuid */
+            requested_by_user_id: string | null;
+            evidence_validated_by: string | null;
+            /** Format: date-time */
+            evidence_validated_at: string | null;
+            confirmed_by_identity: string | null;
+            /** Format: uuid */
+            confirmed_by_user_id: string | null;
+            /** Format: date-time */
+            confirmed_at: string | null;
+            /** Format: date-time */
+            verified_at: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        FindingVerificationLatestResponse: {
+            /** @enum {string} */
+            source_table: "security_findings" | "source_audit_findings";
+            /** Format: uuid */
+            finding_id: string;
+            /** Format: uuid */
+            project_id: string;
+            latest: components["schemas"]["FindingVerificationRecord"] | null;
+            history_count: number;
+        };
+        FindingVerificationHistoryResponse: {
+            /** @enum {string} */
+            source_table: "security_findings" | "source_audit_findings";
+            /** Format: uuid */
+            finding_id: string;
+            /** Format: uuid */
+            project_id: string;
+            items: components["schemas"]["FindingVerificationRecord"][];
+            total: number;
+        };
+        VerifyIdentifiersRequest: {
+            /** Format: uuid */
+            model_config_id?: string | null;
+            confidential?: boolean | null;
+            proposed_ids?: string[];
+            idempotency_key?: string | null;
+        };
+        VerifyIdentifiersResponse: {
+            idempotent: boolean;
+            verification: components["schemas"]["FindingVerificationRecord"];
+        };
+        UnifiedSecurityFindingItem: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            source_table: "security_findings" | "source_audit_findings";
+            /** Format: uuid */
+            execution_result_id: string;
+            /** Format: uuid */
+            execution_job_id?: string | null;
+            /** Format: uuid */
+            approval_id?: string | null;
+            execution_status?: string | null;
+            approval_status?: string | null;
+            tool: string;
+            rule_id: string;
+            category: string;
+            title: string;
+            description: string;
+            severity: string;
+            confidence: string;
+            /** @enum {string} */
+            verification_status: "CONFIRMED" | "POTENTIAL" | "NOT_REPRODUCIBLE" | "BLOCKED" | "NOT_TESTED";
+            affected_asset: string;
+            location?: string;
+            cwe_id?: string | null;
+            owasp_category?: string | null;
+            evidence_snippet_redacted: string;
+            remediation: string;
+            status: string;
+            fingerprint?: string | null;
+            duplicate_count: number;
+            mapping_status?: components["schemas"]["FindingMappingStatus"] | null;
+            ai_verification_status?: components["schemas"]["AIVerificationStageStatus"] | null;
+            evidence_validation_status?: components["schemas"]["EvidenceValidationStageStatus"] | null;
+            confirmation_status?: components["schemas"]["ConfirmationStageStatus"] | null;
+            deterministic_fallback?: boolean | null;
+            registry_vulnerability_id?: string | null;
+            /** Format: date-time */
+            verified_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        UnifiedFindingsSummary: {
+            total: number;
+            unverified_count: number;
+            duplicate_groups: number;
+            by_severity: {
+                [key: string]: number;
+            };
+            by_tool: {
+                [key: string]: number;
+            };
+            by_status: {
+                [key: string]: number;
+            };
+            by_verification_status: {
+                [key: string]: number;
+            };
+        };
+        UnifiedSecurityFindingsResponse: {
+            items: components["schemas"]["UnifiedSecurityFindingItem"][];
+            summary: components["schemas"]["UnifiedFindingsSummary"];
+            pagination: {
+                page: number;
+                limit: number;
+                total: number;
+                total_pages: number;
+            };
+        };
+        ValidateEvidenceRequest: {
+            /** @enum {string} */
+            validation_mode?: "passive" | "authorized_lab";
+            authorized_scope_verified?: boolean;
+            approval_verified?: boolean;
+            non_destructive_only?: boolean | null;
+            expected_behavior?: string;
+            observed_behavior?: string;
+            repro_attempts?: number;
+            repro_succeeded?: number;
+            expected_artifact_digests?: {
+                [key: string]: string;
+            };
+            idempotency_key?: string | null;
+        };
+        ValidateEvidenceResponse: {
+            idempotent: boolean;
+            report: Record<string, never>;
+            verification: components["schemas"]["FindingVerificationRecord"];
+        };
+        HumanConfirmRequest: {
+            demonstrated_impact?: string;
+            evidence_refs?: string[];
+            idempotency_key?: string | null;
+        };
+        StatusOverrideRequest: {
+            target_status: string;
+            demonstrated_impact?: string;
+            evidence_refs?: string[];
+            idempotency_key?: string | null;
+        };
+        AITriageRequest: {
+            model_config_id?: string | null;
+            confidential?: boolean | null;
+        };
+        GitHubRateLimit: {
+            limit?: number | null;
+            remaining?: number | null;
+            /** Format: date-time */
+            reset_at?: string | null;
+        };
+        GitHubConnection: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            auth_type: "fine_grained_pat" | "github_app_installation";
+            label: string;
+            github_account_login: string;
+            github_account_id?: number | null;
+            github_account_type?: string;
+            installation_id?: number | null;
+            app_id?: number | null;
+            has_credential: boolean;
+            token_fingerprint?: string;
+            granted_scopes: string[];
+            permission_warning?: string;
+            read_only_enforced: boolean;
+            /** @enum {string} */
+            status: "active" | "invalid" | "revoked" | "disconnected";
+            last_error_code?: string | null;
+            /** Format: date-time */
+            last_validated_at?: string | null;
+            rate_limit_remaining?: number | null;
+            /** Format: date-time */
+            rate_limit_reset_at?: string | null;
+            /** Format: date-time */
+            revoked_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        GitHubConnectionListResponse: {
+            items: components["schemas"]["GitHubConnection"][];
+        };
+        CreateGitHubConnectionRequest: {
+            label: string;
+            /** @enum {string} */
+            auth_type: "fine_grained_pat" | "github_app_installation";
+            token?: string;
+            private_key_pem?: string;
+            app_id?: number | null;
+            installation_id?: number | null;
+        };
+        GitHubRepositoryPermissions: {
+            pull?: boolean;
+            push?: boolean;
+            admin?: boolean;
+            maintain?: boolean;
+            triage?: boolean;
+        };
+        GitHubRepositorySummary: {
+            id: number;
+            name: string;
+            full_name: string;
+            owner: string;
+            private: boolean;
+            archived?: boolean;
+            disabled?: boolean;
+            fork?: boolean;
+            default_branch: string;
+            description?: string;
+            language?: string;
+            size_kb?: number;
+            html_url: string;
+            clone_url?: string;
+            visibility: string;
+            /** Format: date-time */
+            pushed_at?: string | null;
+            /** Format: date-time */
+            updated_at?: string | null;
+            permissions?: components["schemas"]["GitHubRepositoryPermissions"];
+        };
+        GitHubRepositoryListResponse: {
+            items: components["schemas"]["GitHubRepositorySummary"][];
+            page: number;
+            per_page: number;
+            has_more: boolean;
+            rate_limit?: components["schemas"]["GitHubRateLimit"];
+        };
+        GitHubRepositoryMetadataResponse: {
+            repository: components["schemas"]["GitHubRepositorySummary"];
+            rate_limit?: components["schemas"]["GitHubRateLimit"];
+        };
+        GitHubTreeEntry: {
+            path: string;
+            mode: string;
+            /** @enum {string} */
+            type: "blob" | "tree" | "commit";
+            sha: string;
+            size?: number;
+        };
+        GitHubTreeResponse: {
+            owner: string;
+            repo: string;
+            ref: string;
+            truncated: boolean;
+            entries: components["schemas"]["GitHubTreeEntry"][];
+            rate_limit?: components["schemas"]["GitHubRateLimit"];
+        };
+        GitHubContentResponse: {
+            owner: string;
+            repo: string;
+            path: string;
+            ref?: string;
+            sha: string;
+            size: number;
+            content: string;
+            redacted: boolean;
+            rate_limit?: components["schemas"]["GitHubRateLimit"];
+        };
+        AssociateGitHubRepoRequest: {
+            /** Format: uuid */
+            connection_id: string;
+            owner: string;
+            repo: string;
+            name?: string;
+            default_branch?: string;
+            /** @enum {string} */
+            authorization_status?: "declared_authorized" | "pending_verification";
+            authorization_note?: string;
+            confirm_private_access?: boolean;
+        };
+        AssociatedGitHubRepo: {
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            project_id: string;
+            name: string;
+            repo_url: string;
+            default_branch?: string | null;
+            authorization_status: string;
+            authorization_note?: string;
+            validation_status: string;
+            /** Format: uuid */
+            github_connection_id?: string | null;
+            connection_label?: string | null;
+            connection_status?: string | null;
+            github_account_login?: string | null;
+            read_only_enforced: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        AssociatedGitHubRepoListResponse: {
+            items: components["schemas"]["AssociatedGitHubRepo"][];
         };
     };
     responses: {
@@ -6409,6 +9191,10 @@ export interface components {
         SessionId: string;
         ApprovalId: string;
         ExecutionId: string;
+        /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+        TurnSeq: number;
+        /** @description Zero-contact execution retry attempt (`1` or `2`). Defaults to the execution job's own attempt_number. */
+        AttemptNumberQuery: number;
         DefectId: string;
         SecurityFindingId: string;
         SourceAuditFindingId: string;
@@ -6421,4 +9207,312 @@ export interface components {
     pathItems: never;
 }
 export type $defs = Record<string, never>;
-export type operations = Record<string, never>;
+export interface operations {
+    generateExplorationTestCases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                explorationId: components["parameters"]["ExplorationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GenerateTestCasesRequest"];
+            };
+        };
+        responses: {
+            /** @description Draft test cases generated and linked to interactive elements */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateTestCasesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+            409: components["responses"]["Conflict409"];
+            422: components["responses"]["UnprocessableEntity422"];
+            503: components["responses"]["ServiceUnavailable503"];
+        };
+    };
+    listExecutionTurns: {
+        parameters: {
+            query?: {
+                /** @description Zero-contact execution retry attempt (`1` or `2`). Defaults to the execution job's own attempt_number. */
+                attempt_number?: components["parameters"]["AttemptNumberQuery"];
+                state?: components["schemas"]["TurnState"];
+                agent_name?: components["schemas"]["AutonomousAgentName"];
+                replay_blocked?: boolean;
+                page?: components["parameters"]["PageParam"];
+                limit?: components["parameters"]["LimitParam"];
+            };
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated autonomous turns with recovery summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginatedAutonomousTurns"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+        };
+    };
+    getExecutionTurnRecovery: {
+        parameters: {
+            query?: {
+                /** @description Zero-contact execution retry attempt (`1` or `2`). Defaults to the execution job's own attempt_number. */
+                attempt_number?: components["parameters"]["AttemptNumberQuery"];
+            };
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Autonomous turn recovery and reconciliation status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousTurnRecoveryStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+        };
+    };
+    getExecutionTurn: {
+        parameters: {
+            query?: {
+                /** @description Zero-contact execution retry attempt (`1` or `2`). Defaults to the execution job's own attempt_number. */
+                attempt_number?: components["parameters"]["AttemptNumberQuery"];
+            };
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single autonomous turn detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousTurnDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+        };
+    };
+    submitInternalTurnObservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitTurnObservationRequest"];
+            };
+        };
+        responses: {
+            /** @description Observation validated and persisted authoritatively as OBSERVED */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousTurnAckResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+            /** @description Sequence violation (`ERR_IPC_SEQUENCE_VIOLATION`), replay attempt (`ERR_IPC_REPLAY_FORBIDDEN`), or non-active execution */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Observation payload exceeds `256 KiB` IPC limit (`ERR_IPC_QUOTA_EXCEEDED`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            422: components["responses"]["UnprocessableEntity422"];
+        };
+    };
+    issueInternalTurnCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueTurnCommandRequest"];
+            };
+        };
+        responses: {
+            /** @description Command authorized and durably committed as CMD_ISSUED */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousTurnCommandResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+            /** @description Envelope expansion (`ENVELOPE_EXPANSION_REQUIRES_APPROVAL`), replay blocked (`ERR_IPC_REPLAY_FORBIDDEN`), sequence error (`ERR_IPC_SEQUENCE_VIOLATION`), or expired/invalid approval */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Command payload exceeds `64 KiB` IPC limit (`ERR_IPC_QUOTA_EXCEEDED`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            422: components["responses"]["UnprocessableEntity422"];
+            /** @description Authoritative turn persistence unavailable — command was NOT staged or delivered */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getInternalTurnCommand: {
+        parameters: {
+            query?: {
+                /** @description Zero-contact execution retry attempt (`1` or `2`). Defaults to the execution job's own attempt_number. */
+                attempt_number?: components["parameters"]["AttemptNumberQuery"];
+            };
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable turn command status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousTurnCommandResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+        };
+    };
+    submitInternalTurnResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                executionId: components["parameters"]["ExecutionId"];
+                /** @description Strictly monotonic autonomous turn sequence number (`>= 1`) within `(execution_job_id, attempt_number)`. */
+                seq: components["parameters"]["TurnSeq"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitTurnResultRequest"];
+            };
+        };
+        responses: {
+            /** @description Turn result persisted with updated monotonic state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitTurnResultResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest400"];
+            401: components["responses"]["Unauthorized401"];
+            403: components["responses"]["Forbidden403"];
+            404: components["responses"]["NotFound404"];
+            /** @description Invalid state regression, replay unlock attempt, or duplicate terminal conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            422: components["responses"]["UnprocessableEntity422"];
+        };
+    };
+}

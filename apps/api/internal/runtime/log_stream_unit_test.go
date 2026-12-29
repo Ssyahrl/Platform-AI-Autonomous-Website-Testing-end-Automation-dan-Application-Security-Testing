@@ -90,6 +90,8 @@ func buildMultiplexedDockerLogs(t *testing.T) []byte {
 }
 
 func TestDockerRuntimeStreamContainerLogsDemuxTruncateCancelAndOwnership(t *testing.T) {
+	const logScope = "cccccccccccccccccccccccccccccccc"
+	const logInst = "mgr-log-1"
 	mock := &logMockDockerAPI{
 		inspectResp: container.InspectResponse{
 			ContainerJSONBase: &container.ContainerJSONBase{ID: "ctr-owned-1"},
@@ -101,6 +103,8 @@ func TestDockerRuntimeStreamContainerLogsDemuxTruncateCancelAndOwnership(t *test
 					LabelWorkerID:      "log-w1",
 					LabelAttemptNumber: "1",
 					LabelWorkerType:    "nuclei",
+					LabelDBScope:       logScope,
+					LabelInstanceID:    logInst,
 				},
 			},
 		},
@@ -109,6 +113,8 @@ func TestDockerRuntimeStreamContainerLogsDemuxTruncateCancelAndOwnership(t *test
 	rt := &DockerRuntime{
 		cli:                mock,
 		allowedInternalNet: NetworkNone,
+		ownerDBScope:       logScope,
+		ownerInstanceID:    logInst,
 		nowFn:              func() time.Time { return time.Now().UTC() },
 	}
 
@@ -147,12 +153,12 @@ func TestDockerRuntimeStreamContainerLogsDemuxTruncateCancelAndOwnership(t *test
 			Config:            &container.Config{Labels: map[string]string{}},
 		},
 	}
-	rtUnowned := &DockerRuntime{cli: mockUnowned, allowedInternalNet: NetworkNone, nowFn: func() time.Time { return time.Now().UTC() }}
+	rtUnowned := &DockerRuntime{cli: mockUnowned, allowedInternalNet: NetworkNone, ownerDBScope: logScope, ownerInstanceID: logInst, nowFn: func() time.Time { return time.Now().UTC() }}
 	if err := rtUnowned.StreamContainerLogs(context.Background(), "ctr-foreign", LogStreamOptions{}, func(ContainerLogLine) {}); !errors.Is(err, ErrContainerNotOwned) {
 		t.Fatalf("expected ErrContainerNotOwned, got %v", err)
 	}
 	mockMissing := &logMockDockerAPI{inspectErr: errdefs.ErrNotFound}
-	rtMissing := &DockerRuntime{cli: mockMissing, allowedInternalNet: NetworkNone, nowFn: func() time.Time { return time.Now().UTC() }}
+	rtMissing := &DockerRuntime{cli: mockMissing, allowedInternalNet: NetworkNone, ownerDBScope: logScope, ownerInstanceID: logInst, nowFn: func() time.Time { return time.Now().UTC() }}
 	if err := rtMissing.StreamContainerLogs(context.Background(), "missing", LogStreamOptions{}, func(ContainerLogLine) {}); !errors.Is(err, ErrContainerNotFound) {
 		t.Fatalf("expected ErrContainerNotFound, got %v", err)
 	}
@@ -165,7 +171,7 @@ func TestDockerRuntimeStreamContainerLogsDemuxTruncateCancelAndOwnership(t *test
 		inspectResp: mock.inspectResp,
 		blockingR:   pr,
 	}
-	rtBlock := &DockerRuntime{cli: mockBlock, allowedInternalNet: NetworkNone, nowFn: func() time.Time { return time.Now().UTC() }}
+	rtBlock := &DockerRuntime{cli: mockBlock, allowedInternalNet: NetworkNone, ownerDBScope: logScope, ownerInstanceID: logInst, nowFn: func() time.Time { return time.Now().UTC() }}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Add(1)

@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,5 +158,128 @@ func TestNewRequiresKeyForCloudAndRedactsConfig(t *testing.T) {
 	cfg := orch.Config{ID: "1", AdapterKind: orch.KindOpenAI, APIKey: "sk-supersecretvalue1234"}
 	if strings.Contains(cfg.String(), "supersecret") {
 		t.Fatal("Config.String leaked API key")
+	}
+}
+
+func TestOllamaJSONModeAndNonOllamaUnaffected(t *testing.T) {
+	var capturedPayloads []map[string]any
+	oll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode ollama payload: %v", err)
+		}
+		capturedPayloads = append(capturedPayloads, body)
+		_, _ = w.Write([]byte(`{"model":"qwen2.5-coder:3b","message":{"content":"{\"ok\":true}"},"done":true,"prompt_eval_count":10,"eval_count":5}`))
+	}))
+	defer oll.Close()
+
+	tempZero := 0.0
+	prov := newProv(t, orch.KindOllama, oll.URL, "qwen2.5-coder:3b", "", nil)
+
+	// 1. JSONMode=true emits format="json" and preserves model/messages/stream/options.
+	if _, err := prov.Chat(context.Background(), orch.ChatRequest{
+		Messages:    []orch.ChatMessage{{Role: "user", Content: "Return JSON"}},
+		MaxTokens:   256,
+		Temperature: &tempZero,
+		JSONMode:    true,
+	}); err != nil {
+		t.Fatalf("ollama Chat JSONMode=true: %v", err)
+	}
+	// 2. JSONMode=false omits "format" completely.
+	if _, err := prov.Chat(context.Background(), orch.ChatRequest{
+		Messages: []orch.ChatMessage{{Role: "user", Content: "Say hi"}},
+		JSONMode: false,
+	}); err != nil {
+		t.Fatalf("ollama Chat JSONMode=false: %v", err)
+	}
+	if len(capturedPayloads) != 2 {
+		t.Fatalf("expected 2 ollama requests, got %d", len(capturedPayloads))
+	}
+	pJSON := capturedPayloads[0]
+	if pJSON["format"] != "json" {
+		t.Fatalf("expected format=json when JSONMode=true, got %#v", pJSON["format"])
+	}
+	if pJSON["model"] != "qwen2.5-coder:3b" || pJSON["stream"] != false {
+		t.Fatalf("model/stream fields missing or altered: %#v", pJSON)
+	}
+	opts, ok := pJSON["options"].(map[string]any)
+	if !ok || opts["num_predict"] != float64(256) || opts["temperature"] != float64(0) {
+		t.Fatalf("expected options preserved (num_predict=256, temperature=0), got %#v", pJSON["options"])
+	}
+	if _, exists := capturedPayloads[1]["format"]; exists {
+		t.Fatalf("normal completion (JSONMode=false) must NOT set format field: %#v", capturedPayloads[1])
+	}
+
+	// 3. Non-Ollama provider (openai_compat) does not receive Ollama's "format" field.
+	var compatPayload map[string]any
+	compat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&compatPayload); err != nil {
+			t.Errorf("decode compat payload: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"model":"gpt-compat","choices":[{"message":{"content":"{\"ok\":true}"}}]}`))
+	}))
+	defer compat.Close()
+	cp := newProv(t, orch.KindOpenAICompat, compat.URL+"/v1", "gpt-compat", "sk-test-12345678", nil)
+	if _, err := cp.Chat(context.Background(), orch.ChatRequest{
+		Messages: []orch.ChatMessage{{Role: "user", Content: "Return JSON"}},
+		JSONMode: true,
+	}); err != nil {
+		t.Fatalf("openai_compat Chat JSONMode=true: %v", err)
+	}
+	if _, exists := compatPayload["format"]; exists {
+		t.Fatalf("non-Ollama adapter must NOT receive Ollama format field: %#v", compatPayload)
+	}
+}
+
+func TestOllamaDisableThinkingOnlyForThinkingModels(t *testing.T) {
+	var payloads []map[string]any
+	oll := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		payloads = append(payloads, body)
+		_, _ = w.Write([]byte(`{"model":"ok","message":{"content":"{\"ok\":true}"},"done":true}`))
+	}))
+	defer oll.Close()
+
+	// 1. qwen3:4b with DisableThinking=true MUST emit think=false.
+	q3 := newProv(t, orch.KindOllama, oll.URL, "qwen3:4b", "", nil)
+	if _, err := q3.Chat(context.Background(), orch.ChatRequest{
+		Messages:        []orch.ChatMessage{{Role: "user", Content: "hi"}},
+		JSONMode:        true,
+		DisableThinking: true,
+	}); err != nil {
+		t.Fatalf("qwen3 DisableThinking=true: %v", err)
+	}
+	// 2. qwen3:4b with DisableThinking=false MUST omit think.
+	if _, err := q3.Chat(context.Background(), orch.ChatRequest{
+		Messages:        []orch.ChatMessage{{Role: "user", Content: "hi"}},
+		DisableThinking: false,
+	}); err != nil {
+		t.Fatalf("qwen3 DisableThinking=false: %v", err)
+	}
+	// 3. non-thinking model (llama3.2:3b) with DisableThinking=true MUST omit think.
+	ll := newProv(t, orch.KindOllama, oll.URL, "llama3.2:3b", "", nil)
+	if _, err := ll.Chat(context.Background(), orch.ChatRequest{
+		Messages:        []orch.ChatMessage{{Role: "user", Content: "hi"}},
+		JSONMode:        true,
+		DisableThinking: true,
+	}); err != nil {
+		t.Fatalf("llama3.2 DisableThinking=true: %v", err)
+	}
+	if len(payloads) != 3 {
+		t.Fatalf("expected 3 payloads, got %d", len(payloads))
+	}
+	if payloads[0]["think"] != false || payloads[0]["format"] != "json" {
+		t.Fatalf("expected think=false and format=json on qwen3, got %#v", payloads[0])
+	}
+	if _, exists := payloads[1]["think"]; exists {
+		t.Fatalf("DisableThinking=false must omit think field: %#v", payloads[1])
+	}
+	if _, exists := payloads[2]["think"]; exists {
+		t.Fatalf("non-thinking model must omit think field: %#v", payloads[2])
 	}
 }

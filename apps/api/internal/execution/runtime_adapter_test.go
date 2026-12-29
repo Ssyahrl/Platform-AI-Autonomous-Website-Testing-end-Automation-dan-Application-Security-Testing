@@ -28,6 +28,14 @@ func TestBuildRuntimeContainerSpecAndAuditObserverIntegration(t *testing.T) {
 	specPath := filepath.Join(t.TempDir(), "spec.json")
 	outDir := t.TempDir()
 
+	dbScope, err := runtime.ResolveDBScopeFromSQL(ctx, h.db, "")
+	if err != nil {
+		t.Fatalf("ResolveDBScopeFromSQL: %v", err)
+	}
+	instID, err := runtime.GenerateInstanceID("mgr-adapt")
+	if err != nil {
+		t.Fatalf("GenerateInstanceID: %v", err)
+	}
 	// Test automation (playwright) -> sentriq-worker-internal, read-only /work/secrets & /work/spec.json, rw /work/out.
 	cSpec, err := execution.BuildRuntimeContainerSpec(execution.DispatchInput{
 		Job: claimed,
@@ -44,6 +52,8 @@ func TestBuildRuntimeContainerSpecAndAuditObserverIntegration(t *testing.T) {
 		},
 	}, execution.RuntimeSpecOptions{
 		ImageRef:          testRuntimePinnedImg,
+		DBScope:           dbScope,
+		InstanceID:        instID,
 		SpecFilePath:      specPath,
 		OutputDirHostPath: outDir,
 		Command:           []string{"healthcheck"},

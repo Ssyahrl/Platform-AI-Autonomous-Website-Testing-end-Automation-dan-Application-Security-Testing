@@ -74,6 +74,7 @@ export function AutomationPage() {
     <AppShell
       pageTitle="Automation Testing"
       pageSubtitle="12-column QA Test Case Spreadsheet, website exploration observations, and governed Playwright plans."
+      showDemoBanner={false}
       headerActions={
         <Space wrap>
           {projects.length > 0 && (

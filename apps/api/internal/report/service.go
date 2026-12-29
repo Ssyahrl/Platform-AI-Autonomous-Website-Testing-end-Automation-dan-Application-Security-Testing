@@ -28,12 +28,20 @@ func WithPDFRenderer(r PDFRenderer) ServiceOption {
 	}
 }
 
+// WithNarrativeGenerator configures ReportingAgent-backed executive summary generation.
+func WithNarrativeGenerator(gen NarrativeGenerator) ServiceOption {
+	return func(s *Service) {
+		s.narrativeGen = gen
+	}
+}
+
 // Service orchestrates consolidated report generation, access control, and exports.
 type Service struct {
-	db          *sql.DB
-	repo        *Repository
-	audit       AuditRecorder
-	pdfRenderer PDFRenderer
+	db           *sql.DB
+	repo         *Repository
+	audit        AuditRecorder
+	pdfRenderer  PDFRenderer
+	narrativeGen NarrativeGenerator
 }
 
 // NewService constructs a validated consolidated report Service.
@@ -114,16 +122,48 @@ func (s *Service) Create(ctx context.Context, actor ActorContext, rawProjectID s
 	}
 	stats := sanitizeSummaryStats(rawStats)
 	title := sanitizeReportText(norm.Title, MaxTitleLength)
+
 	execSummary := BuildExecutiveSummary(stats)
+	var aiSessionID *string
+	degradedMode := true
+	if s.narrativeGen != nil {
+		narr := s.narrativeGen.GenerateNarrative(qCtx, actor, stats)
+		degradedMode = narr.DegradedMode
+		if cleaned := sanitizeReportText(narr.ExecutiveSummary, 2000); cleaned != "" {
+			execSummary = cleaned
+		}
+		if !narr.DegradedMode {
+			sessID, sErr := s.repo.InsertReportAISessionTx(qCtx, tx, projectID, actorID, title, narr)
+			if sErr == nil && sessID != "" {
+				aiSessionID = &sessID
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	bodyMD := RenderMarkdown(title, stats, execSummary, now)
 
 	created, err := s.repo.InsertReportTx(
 		qCtx, tx, projectID, actorID, title,
-		norm.IncludedExecutionIDs, stats, execSummary, bodyMD,
+		norm.IncludedExecutionIDs, stats, execSummary, bodyMD, aiSessionID,
 	)
 	if err != nil {
 		return Report{}, err
+	}
+
+	auditMeta := map[string]any{
+		"title":                    created.Title,
+		"scope_mode":               stats.Scope.Mode,
+		"included_executions":      len(created.IncludedExecutionIDs),
+		"executions_total":         stats.Executions.JobsTotal,
+		"defects_total":            stats.Defects.Total,
+		"security_findings_total":  stats.SecurityFindings.Total,
+		"source_audit_total":       stats.SourceAuditFindings.Total,
+		"evidence_artifacts_total": stats.Evidence.TotalCount,
+		"narrative_degraded_mode":  degradedMode,
+	}
+	if created.AISessionID != nil {
+		auditMeta["ai_session_id"] = *created.AISessionID
 	}
 
 	if _, err := s.audit.RecordTx(qCtx, tx, auditlog.EntryInput{
@@ -133,16 +173,7 @@ func (s *Service) Create(ctx context.Context, actor ActorContext, rawProjectID s
 		EntityType: "reports",
 		EntityID:   created.ID,
 		ProjectID:  &projectID,
-		Metadata: map[string]any{
-			"title":                    created.Title,
-			"scope_mode":               stats.Scope.Mode,
-			"included_executions":      len(created.IncludedExecutionIDs),
-			"executions_total":         stats.Executions.JobsTotal,
-			"defects_total":            stats.Defects.Total,
-			"security_findings_total":  stats.SecurityFindings.Total,
-			"source_audit_total":       stats.SourceAuditFindings.Total,
-			"evidence_artifacts_total": stats.Evidence.TotalCount,
-		},
+		Metadata:   auditMeta,
 	}); err != nil {
 		return Report{}, fmt.Errorf("record report.created audit: %w", err)
 	}

@@ -16,13 +16,32 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/http/httpx"
 	"github.com/sentriq/sentriq/apps/api/internal/http/middleware"
 	"github.com/sentriq/sentriq/apps/api/internal/project"
+	"github.com/sentriq/sentriq/apps/api/internal/secassessment"
 	"github.com/sentriq/sentriq/apps/api/internal/securityfinding"
+	"github.com/sentriq/sentriq/services/ai-orchestrator/agents"
+	"github.com/sentriq/sentriq/services/ai-orchestrator/vulnintel"
 )
 
 // SecurityFindingHandler serves /projects/{projectId}/security-findings* and /security-findings/{findingId} endpoints.
 type SecurityFindingHandler struct {
-	svc    *securityfinding.Service
-	logger *slog.Logger
+	svc          *securityfinding.Service
+	verStore     *secassessment.VerificationStore
+	verifier     *secassessment.AIIdentifierVerifier
+	blobVerifier secassessment.BlobIntegrityVerifier
+	logger       *slog.Logger
+}
+
+// WithBlobVerifier attaches optional physical LocalFSStore re-hashing for Stage 3 Proof of Impact.
+func (h *SecurityFindingHandler) WithBlobVerifier(bv secassessment.BlobIntegrityVerifier) *SecurityFindingHandler {
+	h.blobVerifier = bv
+	return h
+}
+
+// WithVerification attaches the append-only VerificationStore and AIIdentifierVerifier.
+func (h *SecurityFindingHandler) WithVerification(store *secassessment.VerificationStore, verifier *secassessment.AIIdentifierVerifier) *SecurityFindingHandler {
+	h.verStore = store
+	h.verifier = verifier
+	return h
 }
 
 func NewSecurityFindingHandler(svc *securityfinding.Service, logger *slog.Logger) *SecurityFindingHandler {
@@ -141,6 +160,172 @@ func (h *SecurityFindingHandler) HandleGetDetail(w http.ResponseWriter, r *http.
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toSecurityFindingDetailDTO(det))
+}
+
+// HandleGetLatestVerification serves GET /api/v1/security-findings/{findingId}/verification.
+func (h *SecurityFindingHandler) HandleGetLatestVerification(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Security finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_verification_lookup_failed", err)
+		return
+	}
+	serveGetLatestVerification(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleListVerificationHistory serves GET /api/v1/security-findings/{findingId}/verification/history.
+func (h *SecurityFindingHandler) HandleListVerificationHistory(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Security finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_verification_history_lookup_failed", err)
+		return
+	}
+	serveListVerificationHistory(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleVerifyIdentifiers serves POST /api/v1/security-findings/{findingId}/verify-identifiers.
+func (h *SecurityFindingHandler) HandleVerifyIdentifiers(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	if h.svc == nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Security finding service unavailable", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_verify_identifiers_lookup_failed", err)
+		return
+	}
+	serveVerifyIdentifiers(w, r, h.verStore, h.verifier, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleListValidators serves GET /api/v1/security/validators (read-only catalog of deterministic validators).
+func (h *SecurityFindingHandler) HandleListValidators(w http.ResponseWriter, r *http.Request) {
+	if _, ok := middleware.AuthenticatedUserFromContext(r.Context()); !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"validators": secassessment.DeterministicValidatorCatalog(),
+	})
+}
+
+// HandleValidateEvidence serves POST /api/v1/security-findings/{findingId}/validate-evidence (Stage 3 PoI).
+func (h *SecurityFindingHandler) HandleValidateEvidence(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_stage3_lookup_failed", err)
+		return
+	}
+	var reg *vulnintel.Registry
+	if h.verifier != nil {
+		reg = h.verifier.Registry
+	}
+	serveValidateEvidence(w, r, h.verStore, reg, h.blobVerifier, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleConfirm serves POST /api/v1/security-findings/{findingId}/confirm (Stage 4 human confirmation).
+func (h *SecurityFindingHandler) HandleConfirm(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_confirm_lookup_failed", err)
+		return
+	}
+	serveConfirmFinding(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleStatusOverride serves POST /api/v1/security-findings/{findingId}/status-override (Stage 4 human override).
+func (h *SecurityFindingHandler) HandleStatusOverride(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_override_lookup_failed", err)
+		return
+	}
+	serveStatusOverride(w, r, h.verStore, det.ProjectID, secassessment.SourceTableSecurityFindings, det.ID, h.logger)
+}
+
+// HandleTriage serves POST /api/v1/security-findings/{findingId}/triage (E8-D02 SecurityAgent).
+func (h *SecurityFindingHandler) HandleTriage(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.AuthenticatedUserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Authentication required", nil)
+		return
+	}
+	det, err := h.svc.GetDetail(r.Context(), u.ID, chi.URLParam(r, "findingId"))
+	if err != nil {
+		h.writeError(w, r, "security_finding_triage_lookup_failed", err)
+		return
+	}
+	evRefs := make([]string, 0, len(det.Evidence))
+	for _, ev := range det.Evidence {
+		evRefs = append(evRefs, ev.ID)
+	}
+	cwe, owasp, httpMethod := "", "", ""
+	if det.CWEID != nil {
+		cwe = *det.CWEID
+	}
+	if det.OWASPCategory != nil {
+		owasp = *det.OWASPCategory
+	}
+	if det.HTTPMethod != nil {
+		httpMethod = *det.HTTPMethod
+	}
+	in := agents.SecurityFindingInput{
+		FindingID:        det.ID,
+		Tool:             det.ToolSource,
+		RuleOrTemplateID: det.RuleOrTemplateID,
+		Title:            det.Title,
+		AffectedURL:      det.AffectedURL,
+		HTTPMethod:       httpMethod,
+		Severity:         det.Severity,
+		Confidence:       det.Confidence,
+		CWEID:            cwe,
+		OWASPCategory:    owasp,
+		EvidenceRefs:     evRefs,
+		EvidenceSnippet:  det.EvidenceSnippet,
+		Description:      det.Description,
+		Remediation:      det.Remediation,
+	}
+	timeout := agents.DefaultSecurityAgentTimeout
+	if h.verifier != nil && h.verifier.LocalTimeout > 0 {
+		timeout = h.verifier.LocalTimeout
+	}
+	serveTriageSecurityFinding(w, r, h.verifier, in, timeout)
 }
 
 func (h *SecurityFindingHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {

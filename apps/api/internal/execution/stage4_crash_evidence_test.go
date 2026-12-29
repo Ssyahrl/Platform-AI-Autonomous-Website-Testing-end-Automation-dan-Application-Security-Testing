@@ -95,6 +95,17 @@ func (f *stage4FakeRuntime) LaunchExecProxyContainer(_ context.Context, spec run
 	}
 	f.managed = append(f.managed, runtime.ManagedContainerInfo{
 		ID: id, Name: "proxy-" + spec.ExecutionID[:8], ExecutionID: spec.ExecutionID, Component: "egress-proxy", Running: true,
+		AttemptNumber: spec.AttemptNumber, DBScope: spec.DBScope, InstanceID: spec.InstanceID,
+		Labels: map[string]string{
+			runtime.LabelManaged:       runtime.LabelManagedValue,
+			runtime.LabelComponent:     runtime.LabelComponentEgressProxy,
+			runtime.LabelExecutionID:   spec.ExecutionID,
+			runtime.LabelWorkerID:      runtime.LabelComponentEgressProxy,
+			runtime.LabelAttemptNumber: "1",
+			runtime.LabelWorkerType:    runtime.LabelComponentEgressProxy,
+			runtime.LabelDBScope:       spec.DBScope,
+			runtime.LabelInstanceID:    spec.InstanceID,
+		},
 	})
 	f.mu.Unlock()
 	return runtime.ContainerHandle{ID: id, Name: id, ImageDigest: spec.Image, CreatedAt: time.Now().UTC()}, nil
@@ -106,6 +117,17 @@ func (f *stage4FakeRuntime) CreateContainer(_ context.Context, spec runtime.Cont
 	f.created[id] = spec
 	f.managed = append(f.managed, runtime.ManagedContainerInfo{
 		ID: id, Name: spec.Name, ExecutionID: spec.Labels.ExecutionID, Component: "worker", Running: false,
+		AttemptNumber: spec.Labels.AttemptNumber, DBScope: spec.Labels.DBScope, InstanceID: spec.Labels.InstanceID,
+		Labels: map[string]string{
+			runtime.LabelManaged:       runtime.LabelManagedValue,
+			runtime.LabelComponent:     runtime.LabelComponentWorker,
+			runtime.LabelExecutionID:   spec.Labels.ExecutionID,
+			runtime.LabelWorkerID:      spec.Labels.WorkerID,
+			runtime.LabelAttemptNumber: "1",
+			runtime.LabelWorkerType:    spec.Labels.WorkerType,
+			runtime.LabelDBScope:       spec.Labels.DBScope,
+			runtime.LabelInstanceID:    spec.Labels.InstanceID,
+		},
 	})
 	f.infoMap[id] = runtime.ContainerInfo{ID: id, Name: spec.Name, Running: false, ExitCode: 0}
 	hook := f.workDirHook
@@ -907,9 +929,7 @@ func TestStage4CrashEvidenceRestartRecoveryPartialAndIdempotency(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(orphanOut, "corrupt.json"), []byte("{truncated"), 0o600)
 
 	rt := newStage4FakeRuntime()
-	rt.managed = append(rt.managed, runtime.ManagedContainerInfo{
-		ID: cid, Name: "sentriq-orphan", ExecutionID: job.ID, Component: "worker", Running: false,
-	})
+	rt.managed = append(rt.managed, ownedFakeManagedContainer(t, h, cid, "sentriq-orphan", job.ID, "worker", false))
 	rt.infoMap[cid] = runtime.ContainerInfo{ID: cid, ExitCode: 137, OOMKilled: true, Running: false}
 	rt.logsMap[cid] = []runtime.ContainerLogLine{
 		{Stream: "stderr", Line: "orphan crash api_key=" + orphanSecret + " last-seen-url=/login", Timestamp: time.Now().UTC()},
@@ -965,9 +985,7 @@ func TestStage4CrashEvidenceRestartRecoveryPartialAndIdempotency(t *testing.T) {
 	// Re-run recovery a second time with the same container + workDir: MUST produce zero duplicates!
 	_ = os.MkdirAll(filepath.Join(orphanOut, "screenshots"), 0o700)
 	_ = os.WriteFile(filepath.Join(orphanOut, "screenshots", "valid-before-crash.png"), pngBytes, 0o600)
-	rt.managed = append(rt.managed, runtime.ManagedContainerInfo{
-		ID: cid, Name: "sentriq-orphan", ExecutionID: job.ID, Component: "worker", Running: false,
-	})
+	rt.managed = append(rt.managed, ownedFakeManagedContainer(t, h, cid, "sentriq-orphan", job.ID, "worker", false))
 	mgr2 := newStage4Manager(t, h, rt, workRoot, nil)
 	ctx2, cancel2 := context.WithCancel(ctx)
 	if err := mgr2.Start(ctx2); err != nil {
@@ -979,6 +997,32 @@ func TestStage4CrashEvidenceRestartRecoveryPartialAndIdempotency(t *testing.T) {
 	resCnt2, evCnt2 := countEvidenceRows(t, ctx, h, job.ID)
 	if resCnt2 != resCnt1 || evCnt2 != evCnt1 {
 		t.Fatalf("repeated recovery duplicated rows: before=(%d,%d) after=(%d,%d)", resCnt1, evCnt1, resCnt2, evCnt2)
+	}
+}
+
+func ownedFakeManagedContainer(t *testing.T, h *execHarness, id, name, execID, comp string, running bool) runtime.ManagedContainerInfo {
+	t.Helper()
+	dbScope, err := runtime.ResolveDBScopeFromSQL(context.Background(), h.db, "")
+	if err != nil {
+		t.Fatalf("ResolveDBScopeFromSQL: %v", err)
+	}
+	instID, err := runtime.GenerateInstanceID("mgr-s4")
+	if err != nil {
+		t.Fatalf("GenerateInstanceID: %v", err)
+	}
+	return runtime.ManagedContainerInfo{
+		ID: id, Name: name, ExecutionID: execID, Component: comp, Running: running,
+		AttemptNumber: 1, DBScope: dbScope, InstanceID: instID,
+		Labels: map[string]string{
+			runtime.LabelManaged:       runtime.LabelManagedValue,
+			runtime.LabelComponent:     comp,
+			runtime.LabelExecutionID:   execID,
+			runtime.LabelWorkerID:      "fake-w1",
+			runtime.LabelAttemptNumber: "1",
+			runtime.LabelWorkerType:    "playwright",
+			runtime.LabelDBScope:       dbScope,
+			runtime.LabelInstanceID:    instID,
+		},
 	}
 }
 

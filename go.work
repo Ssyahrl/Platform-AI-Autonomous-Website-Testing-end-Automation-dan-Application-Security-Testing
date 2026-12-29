@@ -7,4 +7,7 @@ use (
 	./services/ai-orchestrator
 	./tests/fixtures/dummy-web-app
 	./workers/egress-proxy
+	./workers/exploitation-worker
+	./workers/security-nuclei
+	./workers/source-audit
 )

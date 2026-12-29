@@ -309,7 +309,7 @@ func (m *FileSecretMaterializer) Materialize(ctx context.Context, verified Verif
 		return nil, fmt.Errorf("%w: context aborted prior to secret materialization", ErrSecretMaterialization)
 	}
 	needBundle := len(verified.SecretRefs) > 0 || verified.TargetAccount != nil || verified.IsAutoRegistration()
-	needProxyToken := strings.TrimSpace(verified.Job.WorkerType) != "pdf_renderer"
+	needProxyToken := !isOfflineWorkerType(verified.Job.WorkerType)
 	if !needBundle && !needProxyToken {
 		return &MaterializedSecrets{
 			Files: map[string]string{},

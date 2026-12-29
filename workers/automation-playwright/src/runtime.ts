@@ -4,6 +4,7 @@ import { launchIsolatedChromium } from './browser';
 import { runComprehensiveDiscoveryEngine, runExplorationEngine, type ExploreEngineState } from './explorer';
 import { runFunctionalExecutor, type FunctionalExecutorState } from './functional-executor';
 import { runAutoRegistrationExecutor, type AutoRegExecutorState } from './registration-executor';
+import { runAutonomousBrowserLoop, type AutonomousLoopState } from './autonomous-loop';
 import {
   HeartbeatWriter,
   LiveFrameWriter,
@@ -86,7 +87,8 @@ export function resolveContractDispatchTarget(
   version: string,
   module: string,
   scanMode: string,
-): 'comprehensive_discovery_v12' | 'legacy_exploration' | 'legacy_auto_registration' | 'legacy_functional' {
+  hasAutonomousIPC = false,
+): 'comprehensive_discovery_v12' | 'autonomous_turn_ipc_v11' | 'legacy_exploration' | 'legacy_auto_registration' | 'legacy_functional' {
   switch (version) {
     case '1.2':
       if (module !== 'exploration' || scanMode !== 'exploration') {
@@ -95,8 +97,18 @@ export function resolveContractDispatchTarget(
         );
       }
       return 'comprehensive_discovery_v12';
-    case '1.0':
     case '1.1':
+      if (hasAutonomousIPC) {
+        return 'autonomous_turn_ipc_v11';
+      }
+      if (module === 'exploration') {
+        return 'legacy_exploration';
+      }
+      if (scanMode === 'auto_registration') {
+        return 'legacy_auto_registration';
+      }
+      return 'legacy_functional';
+    case '1.0':
       if (module === 'exploration') {
         return 'legacy_exploration';
       }
@@ -148,13 +160,14 @@ export async function runPlaywrightRuntime(
   let exploreState: ExploreEngineState | undefined;
   let functionalState: FunctionalExecutorState | undefined;
   let autoRegState: AutoRegExecutorState | undefined;
+  let autoLoopState: AutonomousLoopState | undefined;
   let resultWritten = false;
 
   const abortCleanup = async (): Promise<void> => {
     aborted = true;
     heartbeat.stop();
     if (!resultWritten) {
-      const partial = exploreState?.partialFlush() ?? functionalState?.partialFlush() ?? autoRegState?.partialFlush() ?? null;
+      const partial = autoLoopState?.partialFlush() ?? exploreState?.partialFlush() ?? functionalState?.partialFlush() ?? autoRegState?.partialFlush() ?? null;
       if (partial) {
         try {
           writeWorkerResult(resultPath, partial);
@@ -182,7 +195,37 @@ export async function runPlaywrightRuntime(
       return { exitCode: 143, resultWritten, abortedBySignal: true };
     }
 
-    const dispatchTarget = resolveContractDispatchTarget(spec.schema_version, mode.module, mode.scanMode);
+    const hasAutonomousIPC =
+      spec.schema_version === '1.1' &&
+      Boolean(spec.autonomous_envelope) &&
+      spec.runtime?.control_dir === '/work/control';
+    const dispatchTarget = resolveContractDispatchTarget(spec.schema_version, mode.module, mode.scanMode, hasAutonomousIPC);
+
+    if (dispatchTarget === 'autonomous_turn_ipc_v11') {
+      const { payload } = await runAutonomousBrowserLoop({
+        session,
+        spec,
+        outDir,
+        controlDir: spec.runtime?.control_dir,
+        ipcDir: spec.runtime?.ipc_dir,
+        heartbeat,
+        frameWriter,
+        redactor,
+        isAborted: () => aborted || Boolean(signalController?.isAborted()),
+        onStateReady: (st) => {
+          autoLoopState = st;
+        },
+      });
+      if (!resultWritten) {
+        heartbeat.emit('finalizing', 'Writing validated autonomous loop worker-result.v1.1 output');
+        writeWorkerResult(resultPath, payload);
+        resultWritten = true;
+      }
+      if (aborted || signalController?.isAborted()) {
+        return { exitCode: 143, resultWritten, abortedBySignal: true };
+      }
+      return { exitCode: 0, resultWritten: true, abortedBySignal: false };
+    }
 
     if (dispatchTarget === 'comprehensive_discovery_v12') {
       const { payload } = await runComprehensiveDiscoveryEngine({
@@ -192,6 +235,7 @@ export async function runPlaywrightRuntime(
         heartbeat,
         frameWriter,
         redactor,
+        authBundle,
         isAborted: () => aborted || Boolean(signalController?.isAborted()),
         onStateReady: (st) => {
           exploreState = st;

@@ -1,0 +1,230 @@
+{
+  "schema_version": "sentriq.sca.db.v1",
+  "db_version": "1.1.0-curated",
+  "provenance": "sentriq-curated-local-offline-db",
+  "generated_at": "2026-12-29T00:00:00Z",
+  "max_age_days": 30,
+  "coverage_note": "Curated local offline advisory database covering 20 high-impact Go, npm, and PyPI advisories for deterministic zero-network scanning. Does NOT provide full OSV or Trivy ecosystem coverage.",
+  "advisories": [
+    {
+      "id": "GHSA-65rc-f87m-4m7v",
+      "ecosystem": "go",
+      "package": "golang.org/x/crypto",
+      "affected_below": "0.31.0",
+      "fixed_version": "0.31.0",
+      "severity": "High",
+      "summary": "SSH server denial of service and authorization bypass issues in older golang.org/x/crypto releases.",
+      "cwe_ids": ["CWE-287", "CWE-400"],
+      "reference": "https://pkg.go.dev/vuln/GO-2024-3321"
+    },
+    {
+      "id": "GO-2024-3333",
+      "ecosystem": "go",
+      "package": "golang.org/x/net",
+      "affected_below": "0.33.0",
+      "fixed_version": "0.33.0",
+      "severity": "High",
+      "summary": "Non-linear HTML parsing complexity and HTTP/2 resource exhaustion in older golang.org/x/net releases.",
+      "cwe_ids": ["CWE-400", "CWE-1333"],
+      "reference": "https://pkg.go.dev/vuln/GO-2024-3333"
+    },
+    {
+      "id": "GO-2022-1059",
+      "ecosystem": "go",
+      "package": "golang.org/x/text",
+      "affected_below": "0.3.8",
+      "fixed_version": "0.3.8",
+      "severity": "High",
+      "summary": "Accept-Language parsing denial of service in golang.org/x/text prior to 0.3.8.",
+      "cwe_ids": ["CWE-400"],
+      "reference": "https://pkg.go.dev/vuln/GO-2022-1059"
+    },
+    {
+      "id": "GO-2023-2153",
+      "ecosystem": "go",
+      "package": "golang.org/x/image",
+      "affected_below": "0.10.0",
+      "fixed_version": "0.10.0",
+      "severity": "High",
+      "summary": "Excessive memory allocation when decoding malformed TIFF/WebP images in golang.org/x/image.",
+      "cwe_ids": ["CWE-789"],
+      "reference": "https://pkg.go.dev/vuln/GO-2023-2153"
+    },
+    {
+      "id": "GO-2024-2611",
+      "ecosystem": "go",
+      "package": "google.golang.org/protobuf",
+      "affected_below": "1.33.0",
+      "fixed_version": "1.33.0",
+      "severity": "Medium",
+      "summary": "Infinite loop when unmarshaling invalid protojson input in google.golang.org/protobuf.",
+      "cwe_ids": ["CWE-835"],
+      "reference": "https://pkg.go.dev/vuln/GO-2024-2611"
+    },
+    {
+      "id": "GO-2020-0017",
+      "ecosystem": "go",
+      "package": "github.com/dgrijalva/jwt-go",
+      "affected_below": "4.0.0",
+      "fixed_version": "4.0.0",
+      "severity": "High",
+      "summary": "Audience validation bypass in deprecated github.com/dgrijalva/jwt-go; migrate to golang-jwt/jwt/v5.",
+      "cwe_ids": ["CWE-347"],
+      "reference": "https://pkg.go.dev/vuln/GO-2020-0017"
+    },
+    {
+      "id": "GO-2023-1737",
+      "ecosystem": "go",
+      "package": "github.com/gin-gonic/gin",
+      "affected_below": "1.9.1",
+      "fixed_version": "1.9.1",
+      "severity": "Medium",
+      "summary": "Improper Content-Type parsing and header handling in github.com/gin-gonic/gin prior to 1.9.1.",
+      "cwe_ids": ["CWE-20"],
+      "reference": "https://pkg.go.dev/vuln/GO-2023-1737"
+    },
+    {
+      "id": "GHSA-4hjh-wcwx-xvwj",
+      "ecosystem": "npm",
+      "package": "axios",
+      "affected_below": "1.8.2",
+      "fixed_version": "1.8.2",
+      "severity": "High",
+      "summary": "SSRF and credential leakage vulnerability in older axios versions via protocol-relative URLs.",
+      "cwe_ids": ["CWE-918"],
+      "reference": "https://github.com/advisories/GHSA-jr5f-v2jv-69x6"
+    },
+    {
+      "id": "GHSA-9v8p-4x82-6c7f",
+      "ecosystem": "npm",
+      "package": "lodash",
+      "affected_below": "4.17.21",
+      "fixed_version": "4.17.21",
+      "severity": "High",
+      "summary": "Prototype pollution and command injection risk in lodash prior to 4.17.21.",
+      "cwe_ids": ["CWE-1321"],
+      "reference": "https://github.com/advisories/GHSA-35jh-r3h4-6jhm"
+    },
+    {
+      "id": "GHSA-rv95-896h-c2vc",
+      "ecosystem": "npm",
+      "package": "express",
+      "affected_below": "4.19.2",
+      "fixed_version": "4.19.2",
+      "severity": "Medium",
+      "summary": "Open redirect vulnerability via malformed URLs in express res.location() prior to 4.19.2.",
+      "cwe_ids": ["CWE-601"],
+      "reference": "https://github.com/advisories/GHSA-rv95-896h-c2vc"
+    },
+    {
+      "id": "GHSA-27h2-hvpr-p74q",
+      "ecosystem": "npm",
+      "package": "jsonwebtoken",
+      "affected_below": "9.0.0",
+      "fixed_version": "9.0.0",
+      "severity": "High",
+      "summary": "Unrestricted key type and algorithm confusion risks in jsonwebtoken prior to 9.0.0.",
+      "cwe_ids": ["CWE-327"],
+      "reference": "https://github.com/advisories/GHSA-27h2-hvpr-p74q"
+    },
+    {
+      "id": "GHSA-xvch-5gv4-984h",
+      "ecosystem": "npm",
+      "package": "minimist",
+      "affected_below": "1.2.6",
+      "fixed_version": "1.2.6",
+      "severity": "Critical",
+      "summary": "Prototype pollution in minimist prior to 1.2.6 via constructor/prototype keys.",
+      "cwe_ids": ["CWE-1321"],
+      "reference": "https://github.com/advisories/GHSA-xvch-5gv4-984h"
+    },
+    {
+      "id": "GHSA-c2qf-rxjj-qqgw",
+      "ecosystem": "npm",
+      "package": "semver",
+      "affected_below": "7.5.2",
+      "fixed_version": "7.5.2",
+      "severity": "High",
+      "summary": "Regular expression denial of service (ReDoS) in semver prior to 7.5.2.",
+      "cwe_ids": ["CWE-1333"],
+      "reference": "https://github.com/advisories/GHSA-c2qf-rxjj-qqgw"
+    },
+    {
+      "id": "GHSA-f5x3-32g6-xq36",
+      "ecosystem": "npm",
+      "package": "tar",
+      "affected_below": "6.2.1",
+      "fixed_version": "6.2.1",
+      "severity": "Medium",
+      "summary": "Denial of service while parsing crafted archive headers in node-tar prior to 6.2.1.",
+      "cwe_ids": ["CWE-400"],
+      "reference": "https://github.com/advisories/GHSA-f5x3-32g6-xq36"
+    },
+    {
+      "id": "GHSA-3h5v-q93c-6h6q",
+      "ecosystem": "npm",
+      "package": "ws",
+      "affected_below": "8.17.1",
+      "fixed_version": "8.17.1",
+      "severity": "High",
+      "summary": "Denial of service when handling requests with many HTTP headers in ws prior to 8.17.1.",
+      "cwe_ids": ["CWE-476"],
+      "reference": "https://github.com/advisories/GHSA-3h5v-q93c-6h6q"
+    },
+    {
+      "id": "GHSA-9wx4-h78v-vm56",
+      "ecosystem": "pypi",
+      "package": "requests",
+      "affected_below": "2.32.0",
+      "fixed_version": "2.32.0",
+      "severity": "Medium",
+      "summary": "Session verify=False persistence / credential exposure issue in older requests releases.",
+      "cwe_ids": ["CWE-295"],
+      "reference": "https://github.com/advisories/GHSA-9wx4-h78v-vm56"
+    },
+    {
+      "id": "GHSA-34jh-p97f-mpxf",
+      "ecosystem": "pypi",
+      "package": "urllib3",
+      "affected_below": "2.2.2",
+      "fixed_version": "2.2.2",
+      "severity": "Medium",
+      "summary": "Proxy-Authorization header not stripped on cross-origin redirects in urllib3 prior to 2.2.2.",
+      "cwe_ids": ["CWE-200"],
+      "reference": "https://github.com/advisories/GHSA-34jh-p97f-mpxf"
+    },
+    {
+      "id": "GHSA-h4gh-qq45-vh27",
+      "ecosystem": "pypi",
+      "package": "cryptography",
+      "affected_below": "43.0.1",
+      "fixed_version": "43.0.1",
+      "severity": "High",
+      "summary": "Vulnerable bundled OpenSSL versions in Python cryptography wheels prior to 43.0.1.",
+      "cwe_ids": ["CWE-327"],
+      "reference": "https://github.com/advisories/GHSA-h4gh-qq45-vh27"
+    },
+    {
+      "id": "GHSA-h5c8-rqwp-cp95",
+      "ecosystem": "pypi",
+      "package": "jinja2",
+      "affected_below": "3.1.4",
+      "fixed_version": "3.1.4",
+      "severity": "Medium",
+      "summary": "Cross-site scripting risk via xmlattr filter in Jinja2 prior to 3.1.4.",
+      "cwe_ids": ["CWE-79"],
+      "reference": "https://github.com/advisories/GHSA-h5c8-rqwp-cp95"
+    },
+    {
+      "id": "GHSA-2g68-c3qc-8985",
+      "ecosystem": "pypi",
+      "package": "werkzeug",
+      "affected_below": "3.0.3",
+      "fixed_version": "3.0.3",
+      "severity": "High",
+      "summary": "Debugger PIN bypass and resource exhaustion issues in Werkzeug prior to 3.0.3.",
+      "cwe_ids": ["CWE-400"],
+      "reference": "https://github.com/advisories/GHSA-2g68-c3qc-8985"
+    }
+  ]
+}

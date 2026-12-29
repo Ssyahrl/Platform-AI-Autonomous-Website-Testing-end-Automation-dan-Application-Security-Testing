@@ -101,6 +101,25 @@ type SummaryStats struct {
 	SecurityFindings    SecurityFindingsSummary    `json:"security_findings"`
 	SourceAuditFindings SourceAuditFindingsSummary `json:"source_audit_findings"`
 	Evidence            EvidenceSummary            `json:"evidence"`
+	PageCoverage        PageCoverageSummary        `json:"page_coverage"`
+	ElementCoverage     ElementCoverageSummary     `json:"element_coverage"`
+}
+
+// PageCoverageSummary captures discovered page counts by scope status (migration 00014).
+type PageCoverageSummary struct {
+	TotalPages      int `json:"total_pages"`
+	InScopePages    int `json:"in_scope_pages"`
+	OutOfScopePages int `json:"out_of_scope_pages"`
+}
+
+// ElementCoverageSummary captures 100% interactive element disposition accounting (migration 00014).
+type ElementCoverageSummary struct {
+	TotalElements    int            `json:"total_elements"`
+	ActiveInScope    int            `json:"active_in_scope"`
+	OutOfScope       int            `json:"out_of_scope"`
+	PendingInScope   int            `json:"pending_in_scope"`
+	ByDisposition    map[string]int `json:"by_disposition"`
+	AccountedPercent float64        `json:"accounted_percent"`
 }
 
 // ProjectSnapshot captures project metadata at report generation time.

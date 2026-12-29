@@ -16,6 +16,8 @@ func TestDockerRuntimeRealContainerLogStreamingE2E(t *testing.T) {
 	}
 	rt, err := runtime.NewDockerRuntime(runtime.DockerRuntimeConfig{
 		AllowedInternalNetwork: runtime.DefaultWorkerInternalNetwork,
+		OwnerDBScope:           testDBScope,
+		OwnerInstanceID:        testInstanceID,
 	})
 	if err != nil {
 		t.Skipf("docker runtime unavailable: %v", err)
@@ -39,6 +41,8 @@ func TestDockerRuntimeRealContainerLogStreamingE2E(t *testing.T) {
 			WorkerID:      "log-e2e-w1",
 			AttemptNumber: 1,
 			WorkerType:    "nuclei",
+			DBScope:       testDBScope,
+			InstanceID:    testInstanceID,
 		},
 		Security:  runtime.DefaultSecurityConfig(runtime.NetworkNone),
 		Resources: runtime.DefaultResourcePolicy(),

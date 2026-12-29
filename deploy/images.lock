@@ -16,7 +16,7 @@ role = "automation-worker-and-pdf-base"
 [images.automation_playwright]
 repository = "sentriq/automation-playwright"
 tag = "0.1.0"
-digest = "sha256:ab4626d5946e038de207a706c40b0f7969b70117de6d0a37a5323d1f7d7e3907"
+digest = "sha256:eb7dd740504c003e4cc9d4a21329447a6746f9347bc6200c5b4439f52277550d"
 role = "automation-playwright-worker"
 
 [images.zaproxy]
@@ -25,10 +25,28 @@ tag = "2.17.1"
 digest = "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
 role = "dast-zap-worker"
 
+[images.security_zap]
+repository = "sentriq/security-zap"
+tag = "0.1.0"
+digest = "sha256:99d41be94710f497ef3ce2a37b3ded5d0af3b533ff5e821accb37d708c0c7c44"
+role = "dast-zap-passive-worker"
+
+[images.security_zap_active]
+repository = "sentriq/security-zap-active"
+tag = "0.1.0"
+digest = "sha256:a2b83bb65e38c7cdc1fffa1d08644e8950923b30377d7c670d2eff5cbd6b3227"
+role = "dast-zap-safe-active-lab-worker"
+
 [images.nuclei]
 repository = "docker.io/projectdiscovery/nuclei"
 tag = "v3.11.1"
 digest = "sha256:582d5546902e67052097cb2d07296c642d50a1afc5e44623cb038845df9a32eb"
+role = "dast-nuclei-worker"
+
+[images.security_nuclei]
+repository = "sentriq/security-nuclei"
+tag = "0.1.0"
+digest = "sha256:3b0f814ddf2fbc25db74866f9d2815e1867a39852f16228f0b2839cd0818a055"
 role = "dast-nuclei-worker"
 
 [images.semgrep]
@@ -43,8 +61,32 @@ tag = "v8.30.1"
 digest = "sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
 role = "source-audit-secrets"
 
+[images.source_audit]
+repository = "sentriq/source-audit"
+tag = "0.1.0"
+digest = "sha256:07ec235952b7b7daea68cb6a08a1912ee82baf5cdd231f86fbf30eccea30e95b"
+role = "source-audit-passive-worker"
+
 [images.egress_proxy]
 repository = "sentriq/egress-proxy"
 tag = "0.1.0"
-digest = "sha256:acf2b8e4232df41c90efadbf413b232466addeb195b34186611ab318b2503a1d"
+digest = "sha256:5d3c639f429d5960191732d1a1e7d3cffe344d5391198d813cb24e4276dd4e8a"
 role = "controlled-egress-proxy"
+
+[images.worker_base]
+repository = "sentriq/worker-base"
+tag = "0.1.0"
+digest = "sha256:e04d72451aaa8ab7e064cb418d6411cf13a38c9104921bd7dc7cee868aa9aae7"
+role = "worker-base-default"
+
+[images.pdf_renderer]
+repository = "sentriq/pdf-renderer"
+tag = "0.1.0"
+digest = "sha256:b5ad828d2da909c9d2c436cdc2b1902bb4e72175148400c79861290346a4f7d8"
+role = "isolated-chromium-pdf-renderer"
+
+[images.exploitation_worker]
+repository = "sentriq/exploitation-worker"
+tag = "0.1.0"
+digest = "sha256:3068810c26a8690218e65aca1f41d0d44cfc7d74f1a88811a7a41cf9176e3d36"
+role = "controlled-exploitation-worker"

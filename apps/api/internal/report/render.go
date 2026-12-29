@@ -51,7 +51,12 @@ var htmlReportTmpl = template.Must(template.New("consolidated_report").Parse(`<!
     <div class="card"><div class="card-label">Security Findings (Open)</div><div class="card-val">{{.Stats.SecurityFindings.Total}} ({{.Stats.SecurityFindings.OpenCount}})</div></div>
     <div class="card"><div class="card-label">Source Audit Findings (Open)</div><div class="card-val">{{.Stats.SourceAuditFindings.Total}} ({{.Stats.SourceAuditFindings.OpenCount}})</div></div>
     <div class="card"><div class="card-label">Evidence Artifacts</div><div class="card-val">{{.Stats.Evidence.TotalCount}}</div></div>
+    <div class="card"><div class="card-label">Page Coverage (In Scope)</div><div class="card-val">{{.Stats.PageCoverage.InScopePages}} / {{.Stats.PageCoverage.TotalPages}}</div></div>
+    <div class="card"><div class="card-label">Element Accounted</div><div class="card-val">{{printf "%.2f" .Stats.ElementCoverage.AccountedPercent}}%</div></div>
   </div>
+
+  <h2>Coverage &amp; Element Inventory</h2>
+  <p>Discovered pages: <strong>{{.Stats.PageCoverage.TotalPages}}</strong> ({{.Stats.PageCoverage.InScopePages}} in scope, {{.Stats.PageCoverage.OutOfScopePages}} out of scope) | Interactive elements: <strong>{{.Stats.ElementCoverage.TotalElements}}</strong> ({{.Stats.ElementCoverage.ActiveInScope}} active in scope, {{.Stats.ElementCoverage.PendingInScope}} pending disposition, {{.Stats.ElementCoverage.OutOfScope}} out of scope) | Dispositions: {{.ElementDispositionText}}</p>
 
   <h2>Test Plans &amp; Test Cases</h2>
   <p>Plans: {{.PlanStatusText}} | Cases: {{.Stats.TestCases.Total}} ({{.Stats.TestCases.EnabledCount}} enabled)</p>
@@ -252,6 +257,13 @@ func RenderMarkdown(title string, stats SummaryStats, execSummary string, create
 	b.WriteString("## Executive Summary\n\n")
 	b.WriteString(execSummary + "\n\n")
 
+	b.WriteString("## Coverage & Element Inventory\n\n")
+	fmt.Fprintf(&b, "- Discovered Pages: **%d** (In Scope: **%d**, Out of Scope: **%d**)\n",
+		stats.PageCoverage.TotalPages, stats.PageCoverage.InScopePages, stats.PageCoverage.OutOfScopePages)
+	fmt.Fprintf(&b, "- Interactive Elements: **%d** (Active In Scope: **%d**, Pending Disposition: **%d**, Out of Scope: **%d**, Accounted: **%.2f%%**)\n",
+		stats.ElementCoverage.TotalElements, stats.ElementCoverage.ActiveInScope, stats.ElementCoverage.PendingInScope, stats.ElementCoverage.OutOfScope, stats.ElementCoverage.AccountedPercent)
+	fmt.Fprintf(&b, "- Element Dispositions: %s\n\n", formatCountMap(stats.ElementCoverage.ByDisposition))
+
 	b.WriteString("## Test Plans & Test Cases\n\n")
 	fmt.Fprintf(&b, "- Total Test Plans: **%d** (%s)\n", stats.TestPlans.Total, formatCountMap(stats.TestPlans.ByStatus))
 	fmt.Fprintf(&b, "- Plans by Module: %s\n", formatCountMap(stats.TestPlans.ByModule))
@@ -372,25 +384,27 @@ func RenderHTML(rep Report) ([]byte, error) {
 		GeneratedAt       string
 		ScopeDescription  string
 		ExecutiveSummary  string
-		PlanStatusText    string
-		JobStatusText     string
-		ResultOutcomeText string
-		Stats             SummaryStats
+		PlanStatusText         string
+		JobStatusText          string
+		ResultOutcomeText      string
+		ElementDispositionText string
+		Stats                  SummaryStats
 	}
 
 	data := htmlData{
-		ReportID:          rep.ID,
-		Title:             sanitizeReportText(rep.Title, MaxTitleLength),
-		ProjectID:         rep.ProjectID,
-		ProjectName:       stats.Project.Name,
-		ProjectStatus:     stats.Project.Status,
-		GeneratedAt:       rep.CreatedAt.UTC().Format(time.RFC3339),
-		ScopeDescription:  formatScopeDesc(stats.Scope),
-		ExecutiveSummary:  sanitizeReportText(rep.ExecutiveSummary, 2000),
-		PlanStatusText:    formatCountMap(stats.TestPlans.ByStatus),
-		JobStatusText:     formatCountMap(stats.Executions.JobsByStatus),
-		ResultOutcomeText: formatCountMap(stats.Executions.ResultsByOutcome),
-		Stats:             stats,
+		ReportID:               rep.ID,
+		Title:                  sanitizeReportText(rep.Title, MaxTitleLength),
+		ProjectID:              rep.ProjectID,
+		ProjectName:            stats.Project.Name,
+		ProjectStatus:          stats.Project.Status,
+		GeneratedAt:            rep.CreatedAt.UTC().Format(time.RFC3339),
+		ScopeDescription:       formatScopeDesc(stats.Scope),
+		ExecutiveSummary:       sanitizeReportText(rep.ExecutiveSummary, 2000),
+		PlanStatusText:         formatCountMap(stats.TestPlans.ByStatus),
+		JobStatusText:          formatCountMap(stats.Executions.JobsByStatus),
+		ResultOutcomeText:      formatCountMap(stats.Executions.ResultsByOutcome),
+		ElementDispositionText: formatCountMap(stats.ElementCoverage.ByDisposition),
+		Stats:                  stats,
 	}
 
 	var buf bytes.Buffer

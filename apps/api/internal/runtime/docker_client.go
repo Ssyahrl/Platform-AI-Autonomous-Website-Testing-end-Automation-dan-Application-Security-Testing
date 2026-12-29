@@ -55,10 +55,27 @@ type DockerRuntimeConfig struct {
 	Production             bool
 	AllowedInternalNetwork string
 	MaxResourcePolicy      ResourcePolicy
+	// OwnerDBScope is an opaque 32-hex-char SHA-256 fingerprint identifying the owning database.
+	// Required fail-closed for all container/network creation, inspection, listing, and cleanup.
+	OwnerDBScope string
+	// OwnerInstanceID is a unique, stable identifier for this manager/runtime lifecycle.
+	OwnerInstanceID string
 }
 
 // DockerOption customizes DockerRuntime behavior.
 type DockerOption func(*DockerRuntime)
+
+// WithOwnershipScope configures the validated opaque database scope and instance ID on DockerRuntime.
+func WithOwnershipScope(dbScope, instanceID string) DockerOption {
+	return func(r *DockerRuntime) {
+		if norm, err := ValidateDBScope(dbScope); err == nil {
+			r.ownerDBScope = norm
+		}
+		if normID, err := ValidateInstanceID(instanceID); err == nil {
+			r.ownerInstanceID = normID
+		}
+	}
+}
 
 // WithLogger sets a structured logger for sanitized runtime lifecycle telemetry.
 func WithLogger(logger *slog.Logger) DockerOption {
@@ -92,6 +109,8 @@ type DockerRuntime struct {
 	cli                dockerAPI
 	allowedInternalNet string
 	maxResources       ResourcePolicy
+	ownerDBScope       string
+	ownerInstanceID    string
 	daemonStatus       DaemonSecurityStatus
 	logger             *slog.Logger
 	observer           Observer
@@ -116,6 +135,21 @@ func NewDockerRuntime(cfg DockerRuntimeConfig, opts ...DockerOption) (*DockerRun
 			return nil, err
 		}
 		maxCap = validatedCap
+	}
+
+	var ownerScope, ownerInstance string
+	var err error
+	if strings.TrimSpace(cfg.OwnerDBScope) != "" {
+		ownerScope, err = ValidateDBScope(cfg.OwnerDBScope)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(cfg.OwnerInstanceID) != "" {
+		ownerInstance, err = ValidateInstanceID(cfg.OwnerInstanceID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	resolvedDaemon, err := ResolveAndValidateDockerDaemonConfig(DockerDaemonSettings{
@@ -156,7 +190,17 @@ func NewDockerRuntime(cfg DockerRuntimeConfig, opts ...DockerOption) (*DockerRun
 		Production:            resolvedDaemon.Production,
 	}
 
-	return newDockerRuntimeWithClient(cli, allowedNet, maxCap, status, opts...)
+	rt, err := newDockerRuntimeWithClient(cli, allowedNet, maxCap, status, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if ownerScope != "" {
+		rt.ownerDBScope = ownerScope
+	}
+	if ownerInstance != "" {
+		rt.ownerInstanceID = ownerInstance
+	}
+	return rt, nil
 }
 
 func newDockerRuntimeWithClient(cli dockerAPI, allowedNet string, maxCap ResourcePolicy, status DaemonSecurityStatus, opts ...DockerOption) (*DockerRuntime, error) {
@@ -177,6 +221,45 @@ func newDockerRuntimeWithClient(cli dockerAPI, allowedNet string, maxCap Resourc
 		}
 	}
 	return rt, nil
+}
+
+// OwnerDBScope returns the configured opaque database scope fingerprint bound to this runtime.
+func (r *DockerRuntime) OwnerDBScope() string {
+	return r.ownerDBScope
+}
+
+// OwnerInstanceID returns the configured manager instance identifier bound to this runtime.
+func (r *DockerRuntime) OwnerInstanceID() string {
+	return r.ownerInstanceID
+}
+
+// resolveCreateOwnership validates that the runtime has an ownership scope configured and prevents
+// callers from spoofing a mismatched sentriq.db_scope or sentriq.instance_id label.
+func (r *DockerRuntime) resolveCreateOwnership(specDBScope, specInstanceID string) (string, string, error) {
+	if r.ownerDBScope == "" || r.ownerInstanceID == "" {
+		return "", "", fmt.Errorf("%w: runtime owner db_scope and instance_id must be configured", ErrSecurityPolicyViolation)
+	}
+	wantScope := r.ownerDBScope
+	if strings.TrimSpace(specDBScope) != "" {
+		normSpecScope, err := ValidateDBScope(specDBScope)
+		if err != nil {
+			return "", "", err
+		}
+		if normSpecScope != wantScope {
+			return "", "", fmt.Errorf("%w: container spec db_scope does not match runtime owner scope", ErrSecurityPolicyViolation)
+		}
+	}
+	wantInst := r.ownerInstanceID
+	if strings.TrimSpace(specInstanceID) != "" {
+		normSpecInst, err := ValidateInstanceID(specInstanceID)
+		if err != nil {
+			return "", "", err
+		}
+		if normSpecInst != wantInst {
+			return "", "", fmt.Errorf("%w: container spec instance_id does not match runtime owner instance", ErrSecurityPolicyViolation)
+		}
+	}
+	return wantScope, wantInst, nil
 }
 
 // DaemonSecurityStatus returns the validated Docker daemon transport and TLS enforcement metadata.
@@ -206,6 +289,20 @@ func (r *DockerRuntime) Ping(ctx context.Context) error {
 // CreateContainer validates security & resource policies, verifies the pinned SHA-256 image digest,
 // attaches deterministic SENTRIQ ownership labels, and creates an isolated worker container.
 func (r *DockerRuntime) CreateContainer(ctx context.Context, spec ContainerSpec) (ContainerHandle, error) {
+	ownerScope, ownerInst, err := r.resolveCreateOwnership(spec.Labels.DBScope, spec.Labels.InstanceID)
+	if err != nil {
+		r.emitEvent(ctx, Event{
+			EventType:     "runtime.create_rejected",
+			ExecutionID:   spec.Labels.ExecutionID,
+			WorkerID:      spec.Labels.WorkerID,
+			AttemptNumber: spec.Labels.AttemptNumber,
+			Error:         err.Error(),
+		})
+		return ContainerHandle{}, err
+	}
+	spec.Labels.DBScope = ownerScope
+	spec.Labels.InstanceID = ownerInst
+
 	validated, err := ValidateContainerSpec(spec, r.allowedInternalNet, r.maxResources)
 	if err != nil {
 		r.emitEvent(ctx, Event{
@@ -466,7 +563,7 @@ func (r *DockerRuntime) verifyCreatedContainerImage(ctx context.Context, contain
 	if created.Config == nil {
 		return fmt.Errorf("%w: created container missing config", ErrImageDigestMismatch)
 	}
-	if err := ValidateOwnedLabels(created.Config.Labels); err != nil {
+	if err := ValidateOwnedLabelsForScope(created.Config.Labels, r.ownerDBScope); err != nil {
 		return err
 	}
 	wantSuffix := "@sha256:" + strings.ToLower(expected.Digest)
@@ -516,6 +613,9 @@ func (r *DockerRuntime) InspectContainer(ctx context.Context, containerID string
 		return ContainerInfo{}, fmt.Errorf("%w: container_id required", ErrValidation)
 	}
 
+	if r.ownerDBScope == "" {
+		return ContainerInfo{}, ErrContainerNotOwned
+	}
 	resp, err := r.cli.ContainerInspect(ctx, id)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -526,7 +626,7 @@ func (r *DockerRuntime) InspectContainer(ctx context.Context, containerID string
 	if resp.Config == nil {
 		return ContainerInfo{}, ErrContainerNotOwned
 	}
-	if err := ValidateOwnedLabels(resp.Config.Labels); err != nil {
+	if err := ValidateOwnedLabelsForScope(resp.Config.Labels, r.ownerDBScope); err != nil {
 		return ContainerInfo{}, err
 	}
 
@@ -815,12 +915,22 @@ func (r *DockerRuntime) RemoveContainer(ctx context.Context, containerID string,
 		}
 	}
 
+	// Re-verify ownership scope immediately before destructive removal to close TOCTOU races.
+	if _, err := r.InspectContainer(ctx, info.ID); err != nil {
+		if errors.Is(err, ErrContainerNotFound) {
+			return nil
+		}
+		return err
+	}
 	if err := r.cli.ContainerRemove(ctx, info.ID, container.RemoveOptions{
 		Force:         forceRemove,
 		RemoveVolumes: opts.RemoveVolumes,
 	}); err != nil {
 		if errdefs.IsNotFound(err) {
 			return nil
+		}
+		if isRemovalAlreadyInProgress(err) {
+			return r.waitForContainerRemoval(ctx, info.ID)
 		}
 		return fmt.Errorf("%w: %v", ErrContainerRemoveFailed, err)
 	}
@@ -832,6 +942,53 @@ func (r *DockerRuntime) RemoveContainer(ctx context.Context, containerID string,
 		ContainerID: info.ID,
 	})
 	return nil
+}
+
+const (
+	defaultRemovalWaitTimeout  = 5 * time.Second
+	defaultRemovalPollInterval = 25 * time.Millisecond
+)
+
+func isRemovalAlreadyInProgress(err error) bool {
+	if err == nil || !errdefs.IsConflict(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return (strings.Contains(msg, "removal of container") && strings.Contains(msg, "already in progress")) ||
+		strings.Contains(msg, "already being removed")
+}
+
+// waitForContainerRemoval confirms whether an already-in-progress Docker removal actually finished.
+// Ownership is re-checked if the container is still inspectable; real Docker errors and timeouts fail explicitly.
+func (r *DockerRuntime) waitForContainerRemoval(ctx context.Context, containerID string) error {
+	waitCtx, cancel := context.WithTimeout(ctx, defaultRemovalWaitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(defaultRemovalPollInterval)
+	defer ticker.Stop()
+
+	for {
+		resp, err := r.cli.ContainerInspect(waitCtx, containerID)
+		if err != nil {
+			if errdefs.IsNotFound(err) {
+				return nil
+			}
+			if waitCtx.Err() != nil {
+				return fmt.Errorf("%w: %s", ErrContainerRemoveInProgress, waitCtx.Err())
+			}
+			return fmt.Errorf("%w: confirm in-progress removal: %v", ErrContainerRemoveFailed, err)
+		}
+		if resp.Config == nil {
+			return ErrContainerNotOwned
+		}
+		if err := ValidateOwnedLabelsForScope(resp.Config.Labels, r.ownerDBScope); err != nil {
+			return err
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("%w: %s", ErrContainerRemoveInProgress, waitCtx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 const (

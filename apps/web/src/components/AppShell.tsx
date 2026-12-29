@@ -62,7 +62,7 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-export function AppShell({ pageTitle, pageSubtitle, headerActions, showDemoBanner = true, children }: AppShellProps) {
+export function AppShell({ pageTitle, pageSubtitle, headerActions, showDemoBanner = false, children }: AppShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout, forbiddenMessage, clearForbiddenMessage } = useAuth();

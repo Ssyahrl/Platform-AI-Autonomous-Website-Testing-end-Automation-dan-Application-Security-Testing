@@ -89,6 +89,7 @@ export function FindingsPage() {
     <AppShell
       pageTitle="Findings"
       pageSubtitle="Strict separation of Functional Defects, Dynamic Security Findings, and Source-Code Audit Findings (PRD v5 AC-016)."
+      showDemoBanner={false}
       headerActions={
         projects.length > 0 ? (
           <Select

@@ -508,7 +508,7 @@ func (h *ExecutionHandler) writeServiceError(w http.ResponseWriter, r *http.Requ
 	case errors.Is(err, planhash.ErrEnvelopeExpansionRequiresApproval):
 		httpx.WriteError(w, r, http.StatusConflict, planhash.ErrCodeEnvelopeExpansionRequiresApproval, "Execution exceeds approved autonomous envelope bounds; new QA approval is required", nil)
 	case errors.Is(err, execution.ErrScopeViolation):
-		httpx.WriteError(w, r, http.StatusConflict, "SCOPE_VIOLATION", "Execution violates authorized target scope policy", nil)
+		httpx.WriteError(w, r, http.StatusConflict, "SCOPE_VIOLATION", formatScopeViolationMessage(err), nil)
 	case errors.Is(err, execution.ErrFrozenPayloadSecretDetected):
 		httpx.WriteError(w, r, http.StatusConflict, "FROZEN_PAYLOAD_REJECTED", "Execution payload failed credential sanitization checks", nil)
 	case errors.Is(err, context.DeadlineExceeded):
@@ -520,6 +520,39 @@ func (h *ExecutionHandler) writeServiceError(w http.ResponseWriter, r *http.Requ
 		)
 		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal execution processing failure", nil)
 	}
+}
+
+func formatScopeViolationMessage(err error) string {
+	const fallback = "Execution violates authorized target scope policy"
+	if err == nil {
+		return fallback
+	}
+	raw := execution.RedactExecutionText(err.Error(), 300)
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.Contains(lower, "mutating method") && strings.Contains(lower, "safe_validation"):
+		return "Target scope policy denied execution: " + extractAfterLastColon(raw, "mutating HTTP method is forbidden in SAFE_VALIDATION (remove PUT/PATCH/DELETE from target scope)")
+	case strings.Contains(lower, "allow_active_scan"):
+		return "Target scope policy denied execution: " + extractAfterLastColon(raw, "active scan flag is incompatible with selected scan mode")
+	case strings.Contains(lower, "authorization_status"):
+		return "Target scope policy denied execution: target authorization status is not authorized"
+	case strings.Contains(lower, "auto_registration"):
+		return "Target scope policy denied execution: " + extractAfterLastColon(raw, "auto_registration scope requirements not satisfied")
+	default:
+		return fallback
+	}
+}
+
+func extractAfterLastColon(s, fallback string) string {
+	idx := strings.LastIndex(s, ":")
+	if idx == -1 || idx+1 >= len(s) {
+		return fallback
+	}
+	msg := strings.TrimSpace(s[idx+1:])
+	if msg == "" {
+		return fallback
+	}
+	return msg
 }
 
 func toExecutionJobDTO(j execution.Job) ExecutionJobDTO {

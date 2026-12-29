@@ -34,6 +34,8 @@ const (
 	TableTestEmailProviders = "test_email_providers"
 	// TableAIModelConfigs is the vault table identifier for Cloud AI provider API keys.
 	TableAIModelConfigs = "ai_model_configs"
+	// TableGitHubConnections is the vault table identifier for user-scoped read-only GitHub credentials.
+	TableGitHubConnections = "github_connections"
 
 	// GlobalProjectScopeID is the canonical zero UUID used as project_id in AAD for
 	// system-wide ai_model_configs records that are not scoped to a single project.
@@ -166,7 +168,7 @@ func BuildAAD(ctx AADContext) ([]byte, error) {
 	if !canonicalUUIDPattern.MatchString(projectID) {
 		return nil, fmt.Errorf("%w: project_id must be a valid UUID", ErrInvalidAAD)
 	}
-	if projectID == GlobalProjectScopeID && table != TableAIModelConfigs {
+	if projectID == GlobalProjectScopeID && table != TableAIModelConfigs && table != TableGitHubConnections {
 		return nil, fmt.Errorf("%w: non-global vault table requires a non-nil project_id UUID", ErrInvalidAAD)
 	}
 
@@ -249,7 +251,7 @@ func ZeroBytes(b []byte) {
 
 func isAllowedVaultTable(table string) bool {
 	switch table {
-	case TableProjectTargets, TableTargetAccounts, TableTestEmailProviders, TableAIModelConfigs:
+	case TableProjectTargets, TableTargetAccounts, TableTestEmailProviders, TableAIModelConfigs, TableGitHubConnections:
 		return true
 	default:
 		return false

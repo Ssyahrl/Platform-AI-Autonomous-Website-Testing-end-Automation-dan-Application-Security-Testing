@@ -93,9 +93,7 @@ func TestStage5RestartAfterContainerStoppedBeforeEvidenceSaved(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(orphanOut, "screenshots", "last-screen.png"), pngBytes, 0o600)
 
 	rt := newStage4FakeRuntime()
-	rt.managed = append(rt.managed, runtime.ManagedContainerInfo{
-		ID: cid, Name: "sentriq-exited-before-save", ExecutionID: job.ID, Component: "worker", Running: false,
-	})
+	rt.managed = append(rt.managed, ownedFakeManagedContainer(t, h, cid, "sentriq-exited-before-save", job.ID, "worker", false))
 	rt.infoMap[cid] = runtime.ContainerInfo{ID: cid, ExitCode: 42, OOMKilled: false, Running: false}
 	rt.logsMap[cid] = []runtime.ContainerLogLine{
 		{Stream: "stderr", Line: "stopped-before-save api_key=" + preStopSecret, Timestamp: time.Now().UTC()},
@@ -190,9 +188,7 @@ func TestStage5RepeatedRecoveryWhenPartialEvidenceAlreadyStored(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(orphanOut, "extra-note.txt"), []byte("recovered on pass 2\n"), 0o600)
 
 	rt := newStage4FakeRuntime()
-	rt.managed = append(rt.managed, runtime.ManagedContainerInfo{
-		ID: cid, Name: "sentriq-partial", ExecutionID: job.ID, Component: "worker", Running: false,
-	})
+	rt.managed = append(rt.managed, ownedFakeManagedContainer(t, h, cid, "sentriq-partial", job.ID, "worker", false))
 	rt.infoMap[cid] = runtime.ContainerInfo{ID: cid, ExitCode: 137, OOMKilled: true, Running: false}
 	rt.logsMap[cid] = []runtime.ContainerLogLine{
 		{Stream: "stderr", Line: "later-line-should-not-dup-host-log", Timestamp: time.Now().UTC()},
@@ -228,8 +224,8 @@ func TestStage5RepeatedRecoveryWhenPartialEvidenceAlreadyStored(t *testing.T) {
 }
 
 func TestStage5RealDockerOOMKillEvidenceRecovery(t *testing.T) {
-	rt := requireOrchestratorDockerSetup(t)
 	h := setupExecutionHarness(t)
+	rt := requireOrchestratorDockerSetupForDB(t, h.db)
 	_, _, store, _ := setupIngestionService(t, h)
 	ctx := context.Background()
 
@@ -261,6 +257,8 @@ func TestStage5RealDockerOOMKillEvidenceRecovery(t *testing.T) {
 			WorkerID:      "oom-mgr-w1",
 			AttemptNumber: claimed.AttemptNumber,
 			WorkerType:    "playwright",
+			DBScope:       rt.OwnerDBScope(),
+			InstanceID:    rt.OwnerInstanceID(),
 		},
 		Security:  sec,
 		Resources: res,

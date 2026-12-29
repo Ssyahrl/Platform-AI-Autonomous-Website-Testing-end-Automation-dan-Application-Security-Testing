@@ -335,3 +335,89 @@ func TestControlPlaneWithExecutionManagerEnabledGracefulShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for graceful shutdown with ExecutionManager")
 	}
 }
+
+func TestControlPlaneDoubleManagerLockRejectedAndRecoversAfterShutdown(t *testing.T) {
+	isolatedDSN := setupIsolatedCmdTestDSN(t)
+	masterRaw := make([]byte, crypto.MasterKeySize)
+	_, _ = rand.Read(masterRaw)
+	jwtRaw := make([]byte, 32)
+	_, _ = rand.Read(jwtRaw)
+	envMap := map[string]string{
+		"SENTRIQ_ENV":                         "development",
+		"SENTRIQ_HTTP_HOST":                   "127.0.0.1",
+		"SENTRIQ_HTTP_PORT":                   "8090",
+		"SENTRIQ_DB_DSN":                      isolatedDSN,
+		"SENTRIQ_JWT_SECRET":                  hex.EncodeToString(jwtRaw),
+		"SENTRIQ_MASTER_KEY":                  base64.StdEncoding.EncodeToString(masterRaw),
+		"SENTRIQ_SECRET_STAGING_DIR":          t.TempDir(),
+		"SENTRIQ_EVIDENCE_STORAGE_DIR":        t.TempDir(),
+		"SENTRIQ_EXECUTION_MANAGER_ENABLED":   "true",
+		"SENTRIQ_EXECUTION_WORK_DIR":          t.TempDir(),
+		"SENTRIQ_EXECUTION_POLL_INTERVAL":     "250ms",
+		"SENTRIQ_APPROVAL_SWEEP_INTERVAL":     "500ms",
+		"SENTRIQ_STALE_REAP_INTERVAL":         "500ms",
+		"SENTRIQ_ORPHAN_SECRET_REAP_INTERVAL": "500ms",
+		"SENTRIQ_SHUTDOWN_TIMEOUT":            "3s",
+	}
+	cfg, err := config.LoadFromEnv(func(k string) string { return envMap[k] })
+	if err != nil {
+		t.Fatalf("config.LoadFromEnv: %v", err)
+	}
+	var lc net.ListenConfig
+	ln1, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen1: %v", err)
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ready1 := make(chan string, 1)
+	err1 := make(chan error, 1)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	go func() { err1 <- runControlPlane(ctx1, cfg, logger, ln1, ready1, nil) }()
+	select {
+	case <-ready1:
+	case e := <-err1:
+		t.Fatalf("instance 1 failed: %v", e)
+	case <-time.After(5 * time.Second):
+		t.Fatal("instance 1 ready timeout")
+	}
+
+	// Second control plane instance on the SAME DB scope MUST fail closed (prevent double manager/worker).
+	ln2, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		cancel1()
+		t.Fatalf("listen2: %v", err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if err2 := runControlPlane(ctx2, cfg, logger, ln2, nil, nil); err2 == nil || !strings.Contains(err2.Error(), "already active") {
+		cancel1()
+		_ = ln2.Close()
+		t.Fatalf("expected double manager rejected by singleton lock, got %v", err2)
+	}
+	_ = ln2.Close()
+
+	// Graceful stop releases the lock so a restarted control plane recovers cleanly.
+	cancel1()
+	if e := <-err1; e != nil {
+		t.Fatalf("instance 1 shutdown error: %v", e)
+	}
+	ln3, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen3: %v", err)
+	}
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	ready3 := make(chan string, 1)
+	err3 := make(chan error, 1)
+	go func() { err3 <- runControlPlane(ctx3, cfg, logger, ln3, ready3, nil) }()
+	select {
+	case <-ready3:
+	case e := <-err3:
+		t.Fatalf("restarted instance 3 failed after lock release: %v", e)
+	case <-time.After(5 * time.Second):
+		t.Fatal("instance 3 ready timeout")
+	}
+	cancel3()
+	if e := <-err3; e != nil {
+		t.Fatalf("instance 3 shutdown error: %v", e)
+	}
+}

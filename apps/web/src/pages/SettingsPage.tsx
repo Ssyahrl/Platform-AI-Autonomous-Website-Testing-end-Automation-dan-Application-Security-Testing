@@ -22,7 +22,6 @@ import { AppShell } from '../components/AppShell';
 import { StateView } from '../components/StateView';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiClientError, sentriqApiClient } from '../services/apiClient';
-import { demoGovernanceSettings } from '../services/mockData';
 import type {
   AIModelConfig,
   CreateInvitationResponse,
@@ -253,6 +252,13 @@ export function SettingsPage() {
     queryKey: ['ai-models', user?.id ?? 'anonymous'],
     queryFn: () => sentriqApiClient.listAIModels(),
     enabled: activeTab === 'ai-models' && Boolean(user),
+    retry: false,
+  });
+
+  const governanceQuery = useQuery({
+    queryKey: ['settings-governance'],
+    queryFn: () => sentriqApiClient.getGovernanceSettings(),
+    enabled: activeTab === 'governance' && Boolean(user),
     retry: false,
   });
 
@@ -790,20 +796,81 @@ export function SettingsPage() {
           </TabPane>
 
           <TabPane tab="Governance Policy" itemKey="governance">
+            {governanceQuery.isError && (
+              <Banner
+                type="danger"
+                fullMode={false}
+                description="Failed to load governance settings from Control Plane."
+                style={{ marginBottom: 12 }}
+              />
+            )}
             <Descriptions
               row
               data={[
-                { key: 'Approval TTL (Locked ADR-010)', value: `${demoGovernanceSettings.approval_ttl_hours} hours` },
+                {
+                  key: 'Approval TTL (Locked ADR-010)',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.approval_ttl_hours} hours`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
                 {
                   key: 'Max Executions per Approval (Locked ADR-010)',
-                  value: `${demoGovernanceSettings.max_executions_per_approval} (Single-Use, zero-contact infra retry only)`,
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.max_executions_per_approval} (Single-Use, zero-contact infra retry only)`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
                 },
-                { key: 'Evidence Retention (ADR-006)', value: `${demoGovernanceSettings.evidence_retention_days} days` },
-                { key: 'Max Repo Archive', value: `${demoGovernanceSettings.repo_max_size_mb} MB` },
-                { key: 'Max Repo Extracted Size', value: `${demoGovernanceSettings.repo_max_extracted_mb} MB` },
-                { key: 'Max Repo File Count', value: `${demoGovernanceSettings.repo_max_file_count.toLocaleString()} files` },
-                { key: 'Max Concurrent Heavy Workers (ZAP)', value: String(demoGovernanceSettings.max_concurrent_heavy_workers) },
-                { key: 'Max Concurrent Workers', value: String(demoGovernanceSettings.max_concurrent_workers) },
+                {
+                  key: 'Evidence Retention (ADR-006)',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.evidence_retention_days} days`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
+                {
+                  key: 'Max Repo Archive',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.repo_max_size_mb} MB`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
+                {
+                  key: 'Max Repo Extracted Size',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.repo_max_extracted_mb} MB`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
+                {
+                  key: 'Max Repo File Count',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.repo_max_file_count.toLocaleString()} files`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
+                {
+                  key: 'Max Concurrent Heavy Workers (ZAP/Playwright)',
+                  value: governanceQuery.data
+                    ? `${governanceQuery.data.max_concurrent_heavy_workers} (serial semaphore)`
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
+                {
+                  key: 'Max Concurrent Workers',
+                  value: governanceQuery.data
+                    ? String(governanceQuery.data.max_concurrent_workers)
+                    : governanceQuery.isError
+                      ? 'Unavailable'
+                      : 'Loading...',
+                },
               ]}
             />
           </TabPane>

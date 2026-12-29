@@ -1,0 +1,30 @@
+id: sentriq-missing-x-frame-options
+
+info:
+  name: Missing X-Frame-Options Header
+  author: sentriq
+  severity: low
+  description: The HTTP response does not include an X-Frame-Options header to protect against clickjacking in legacy browsers.
+  remediation: Set X-Frame-Options to DENY or SAMEORIGIN alongside CSP frame-ancestors.
+  classification:
+    cwe-id: CWE-1021
+  metadata:
+    sentriq_class: SAFE_PASSIVE
+    owasp: A05:2021
+  tags: sentriq,passive,headers,clickjacking
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: header
+        words:
+          - "x-frame-options"
+        case-insensitive: true
+        negative: true

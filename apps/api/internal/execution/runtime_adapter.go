@@ -12,6 +12,20 @@ import (
 	"github.com/sentriq/sentriq/apps/api/internal/runtime"
 )
 
+// WorkerRepoDir is the read-only mounted repository directory inside source_audit containers.
+const WorkerRepoDir = "/work/repo"
+
+// isOfflineWorkerType identifies workers that MUST run with runtime.NetworkNone,
+// zero egress-proxy wiring, and zero proxy.token materialization.
+func isOfflineWorkerType(workerType string) bool {
+	switch strings.TrimSpace(workerType) {
+	case "pdf_renderer", WorkerSourceAudit:
+		return true
+	default:
+		return false
+	}
+}
+
 // RuntimeSpecOptions configures how an execution DispatchInput is translated into a
 // hardened runtime.ContainerSpec without exposing Docker SDK types to the execution domain.
 type RuntimeSpecOptions struct {
@@ -21,8 +35,11 @@ type RuntimeSpecOptions struct {
 	ProxyIP                string
 	ProxyHostAlias         string
 	WorkerUser             string
+	DBScope                string
+	InstanceID             string
 	SpecFilePath           string
 	ControlDirHostPath     string
+	RepoDirHostPath        string
 	OutputDirHostPath      string
 	Command                []string
 	Env                    map[string]string
@@ -66,7 +83,7 @@ func BuildRuntimeContainerSpec(in DispatchInput, opts RuntimeSpecOptions) (runti
 	if netMode == "" {
 		netMode = runtime.DefaultWorkerInternalNetwork
 	}
-	if in.Job.WorkerType == "pdf_renderer" {
+	if isOfflineWorkerType(in.Job.WorkerType) {
 		netMode = runtime.NetworkNone
 	}
 
@@ -101,10 +118,26 @@ func BuildRuntimeContainerSpec(in DispatchInput, opts RuntimeSpecOptions) (runti
 			ReadOnly: true,
 		})
 	}
-	if in.MaterializedSecrets != nil && strings.TrimSpace(in.MaterializedSecrets.Mount.HostDir) != "" {
+	if in.Job.WorkerType != WorkerSourceAudit && in.MaterializedSecrets != nil && strings.TrimSpace(in.MaterializedSecrets.Mount.HostDir) != "" {
 		mounts = append(mounts, runtime.BindMount{
 			Source:   in.MaterializedSecrets.Mount.HostDir,
 			Target:   ContainerSecretsDir,
+			ReadOnly: true,
+		})
+	}
+	if in.Job.WorkerType == WorkerSourceAudit {
+		if strings.TrimSpace(opts.RepoDirHostPath) == "" {
+			return runtime.ContainerSpec{}, fmt.Errorf("%w: source_audit worker requires read-only RepoDirHostPath mount", ErrValidation)
+		}
+		mounts = append(mounts, runtime.BindMount{
+			Source:   opts.RepoDirHostPath,
+			Target:   WorkerRepoDir,
+			ReadOnly: true,
+		})
+	} else if strings.TrimSpace(opts.RepoDirHostPath) != "" {
+		mounts = append(mounts, runtime.BindMount{
+			Source:   opts.RepoDirHostPath,
+			Target:   WorkerRepoDir,
 			ReadOnly: true,
 		})
 	}
@@ -134,6 +167,8 @@ func BuildRuntimeContainerSpec(in DispatchInput, opts RuntimeSpecOptions) (runti
 			WorkerID:      workerID,
 			AttemptNumber: in.Job.AttemptNumber,
 			WorkerType:    in.Job.WorkerType,
+			DBScope:       opts.DBScope,
+			InstanceID:    opts.InstanceID,
 		},
 		Security:  secCfg,
 		Resources: preset,

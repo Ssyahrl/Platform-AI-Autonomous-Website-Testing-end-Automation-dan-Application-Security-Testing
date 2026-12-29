@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import type { BrowserSession } from './browser';
@@ -78,6 +79,82 @@ function resolveAutoRegBudgets(spec: JobSpec): { stepTimeoutMs: number; overallT
     overallTimeoutMs = Math.max(1000, Math.min(Math.trunc(params.auto_registration_timeout_ms), safeBudgetMs));
   }
   return { stepTimeoutMs, overallTimeoutMs };
+}
+
+export interface StagedOTPValidationResult {
+  accepted: boolean;
+  kind?: 'code' | 'link';
+  code?: string;
+  verificationLink?: string;
+  reason: string;
+}
+
+/**
+ * Validates and reads a staged `otp.json` file from the read-only control mount.
+ * Enforces regular non-symlink file, <=4 KiB, owner-only permissions (0o077 == 0),
+ * expiry timestamp, 4-8 digit OTP format, and strict same-origin verification links.
+ */
+export function readAndValidateStagedOTP(
+  otpPath: string,
+  authorizedOrigin: string,
+): StagedOTPValidationResult {
+  if (!fs.existsSync(otpPath)) {
+    return { accepted: false, reason: 'missing_file' };
+  }
+  const st = fs.lstatSync(otpPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { accepted: false, reason: 'not_regular_file' };
+  }
+  if (st.size <= 0 || st.size > 4096) {
+    return { accepted: false, reason: 'invalid_size' };
+  }
+  const modeBits = st.mode & 0o777;
+  if ((modeBits & 0o077) !== 0) {
+    return { accepted: false, reason: 'insecure_permissions' };
+  }
+  let otpData: {
+    code?: string;
+    verification_link?: string;
+    expires_at_utc?: string;
+  };
+  try {
+    otpData = JSON.parse(fs.readFileSync(otpPath, 'utf8'));
+  } catch {
+    return { accepted: false, reason: 'invalid_json' };
+  }
+  if (
+    typeof otpData.expires_at_utc === 'string' &&
+    Number.isFinite(Date.parse(otpData.expires_at_utc)) &&
+    Date.parse(otpData.expires_at_utc) < Date.now()
+  ) {
+    return { accepted: false, reason: 'expired' };
+  }
+  if (typeof otpData.verification_link === 'string' && otpData.verification_link.startsWith('http')) {
+    let linkOrigin = '';
+    try {
+      linkOrigin = new URL(otpData.verification_link).origin;
+    } catch {
+      return { accepted: false, reason: 'invalid_link_url' };
+    }
+    if (linkOrigin !== authorizedOrigin) {
+      return { accepted: false, reason: 'cross_origin_link_rejected' };
+    }
+    return {
+      accepted: true,
+      kind: 'link',
+      verificationLink: otpData.verification_link,
+      reason: 'ok',
+    };
+  }
+  if (typeof otpData.code === 'string' && /^[0-9]{4,8}$/.test(otpData.code.trim())) {
+    return {
+      accepted: true,
+      kind: 'code',
+      code: otpData.code.trim(),
+      reason: 'ok',
+    };
+  }
+  return { accepted: false, reason: 'invalid_code_format' };
 }
 
 /**
@@ -718,14 +795,56 @@ export async function runAutoRegistrationExecutor(
     });
 
     if (EMAIL_OTP_WALL_PATTERN.test(postDomState.bodyText)) {
-      const reason = 'Target requires email/inbox verification step; automated verification bypass is prohibited';
-      const shot = await captureShot(page, 'screenshots/autoreg-email-verification-blocked.png');
-      recordStep('submit', mapped.submitSelector, 'BLOCKED', reason, Date.now() - subStart, reason, shot);
-      finalized = true;
-      return {
-        payload: buildPayload('BLOCKED', 'blocked', 'Failed', reason, reason),
-        state,
-      };
+      const otpPath = typeof spec.parameters?.otp_file_path === 'string' && spec.parameters.otp_file_path.trim()
+        ? spec.parameters.otp_file_path.trim()
+        : '/work/control/otp.json';
+      let otpConsumed = false;
+      try {
+        const otpCheck = readAndValidateStagedOTP(otpPath, authorizedOrigin);
+        if (otpCheck.accepted && otpCheck.kind === 'link' && otpCheck.verificationLink) {
+          await page.goto(otpCheck.verificationLink, { waitUntil: 'domcontentloaded', timeout: budgets.stepTimeoutMs });
+          otpConsumed = true;
+        } else if (otpCheck.accepted && otpCheck.kind === 'code' && otpCheck.code) {
+          const otpInput = page.locator('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="code" i], input[id*="otp" i], input[type="text"]').first();
+          if ((await otpInput.count()) > 0) {
+            await otpInput.fill(otpCheck.code, { timeout: budgets.stepTimeoutMs });
+            const submitBtn = page.locator('button[type="submit"], input[type="submit"]').first();
+            if ((await submitBtn.count()) > 0) {
+              await Promise.all([
+                page.waitForLoadState('domcontentloaded', { timeout: budgets.stepTimeoutMs }).catch(() => {}),
+                submitBtn.click({ timeout: budgets.stepTimeoutMs }),
+              ]);
+            }
+            otpConsumed = true;
+          }
+        }
+      } catch {
+        otpConsumed = false;
+      }
+
+      if (!otpConsumed) {
+        const reason = 'Target requires email/inbox verification step; no authorized sandbox OTP available (bypass prohibited)';
+        const shot = await captureShot(page, 'screenshots/autoreg-email-verification-blocked.png');
+        recordStep('submit', mapped.submitSelector, 'BLOCKED', reason, Date.now() - subStart, reason, shot);
+        finalized = true;
+        return {
+          payload: buildPayload('BLOCKED', 'blocked', 'Failed', reason, reason),
+          state,
+        };
+      }
+      // Verify OTP wall is genuinely cleared before continuing.
+      const afterOtpText = await page.evaluate(() => (document.body?.innerText || '').trim());
+      if (EMAIL_OTP_WALL_PATTERN.test(afterOtpText)) {
+        const reason = 'Sandbox OTP submission did not clear email verification wall';
+        const shot = await captureShot(page, 'screenshots/autoreg-email-verification-blocked.png');
+        recordStep('submit', mapped.submitSelector, 'BLOCKED', reason, Date.now() - subStart, reason, shot);
+        finalized = true;
+        return {
+          payload: buildPayload('BLOCKED', 'blocked', 'Failed', reason, reason),
+          state,
+        };
+      }
+      recordStep('otp_verify', 'sandbox_otp', 'PASS', 'Cleared email verification wall using authorized sandbox OTP ([REDACTED])', Date.now() - subStart, null, null);
     }
 
     const joinedErr = postDomState.errorTexts.join('; ');

@@ -1,0 +1,30 @@
+id: sentriq-missing-x-content-type-options
+
+info:
+  name: Missing X-Content-Type-Options Header
+  author: sentriq
+  severity: low
+  description: The HTTP response does not include the X-Content-Type-Options header set to nosniff, allowing MIME-type sniffing.
+  remediation: Set the HTTP response header X-Content-Type-Options to nosniff on all responses.
+  classification:
+    cwe-id: CWE-693
+  metadata:
+    sentriq_class: SAFE_PASSIVE
+    owasp: A05:2021
+  tags: sentriq,passive,headers,misconfig
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: header
+        words:
+          - "x-content-type-options"
+        case-insensitive: true
+        negative: true
